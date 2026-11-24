@@ -161,7 +161,10 @@ def get_price_target(ticker: str, peer_tickers: list[str], method: str, scenario
         "expected_total_return_pct": round(total, 1), "rating": rating_for(total), "rating_rule": RULE,
         "conviction": "Low" if low else "Normal", "scenarios": out_scen,
         "anchors": {"current_multiple": current_mult, "peer_median_multiple": med["value"] if med else None,
-                    "peers_in_median": med["n"] if med else 0},
+                    "peers_in_median": med["n"] if med else 0,
+                    # consensus FY1 reference points (web, verified) to sanity-check the scenario growth against; None if unavailable
+                    "consensus_fwd_revenue_growth_pct": row["metrics"].get("revenue_growth_fwd_pct", {}).get("value"),
+                    "forward_ev_sales": row["metrics"].get("ev_sales_fwd", {}).get("value")},
         "fundamentals_used": {k: f.get(k) for k in ("eps_diluted", "operating_income", "net_debt_proxy", "dps", "shares")},
         "sensitivity": {"multiples": mults, "rows": grid}, "flags": flags, "data_flags": row_flags,
         "notes": ["Growth is the change in EPS (pe), EBIT (ev_ebit) or revenue (ev_sales) from the latest fiscal year to the horizon.",

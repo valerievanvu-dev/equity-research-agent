@@ -122,6 +122,20 @@ Companies like Unilever (UL) file a 20-F with IFRS figures in their own currency
   has a `Ccy` column). Valuation converts the financials to USD at the **ECB reference rate** (free Frankfurter API,
   cached, no scraping) so a USD ADR price is never divided by euro earnings. The rate is cited like any source and
   flagged `converted_at_spot:EURUSD=...`.
+- **Market-cap cross-check (all rows):** price x SEC shares is compared with a market cap that was itself
+  **quote-verified** (a dedicated lookup). If *any* verified source agrees within 10% the row passes (sources that
+  disagree with each other are flagged `market_cap_sources_disagree`); if every verified source disagrees the row is
+  withheld (`market_cap_mismatch`); if none can be verified a domestic row is kept and flagged `market_cap_unverified`.
+  The market cap printed on a price page is never used: it is unverified, and pages disagree (NVDA showed $3.03T and
+  $3.99T for the same price).
+- **Forward EV/Sales and growth (`estimates.py`):** filings are history, so trailing EV/Sales overstates the multiple of a
+  fast grower. `get_valuation` also returns `ev_sales_fwd` (EV / consensus revenue for the first *unreported* fiscal year,
+  "FY1"), `revenue_growth_fwd_pct` (FY1 / last reported year - 1, an annual rate) and `ev_sales_fwd_per_10pt_growth`
+  (forward multiple per 10 points of growth). The estimate comes from web search under the same guards as prices: a verbatim
+  quote containing the number, a returned URL, the right fiscal year (else ignored), sources within 10%. A row with no
+  verified estimate simply has no forward columns (flags `fwd_*` say why); USD filers only (`fwd_skipped_non_usd`).
+- **One snapshot per run:** price and market-cap lookups are remembered for 15 minutes (`EQR_QUOTE_MEMO_SECONDS`, 0
+  disables), so `get_valuation` and `get_price_target` always see the same quote and cannot reach opposite verdicts.
 - **ADR ratio guard:** the share count is for ordinary shares while the US price is per ADS. A foreign row is only
   valued if a quote-verified **market cap** (a dedicated lookup) agrees with price x shares within 10%; otherwise it
   is withheld (`adr_ratio_unverified` or `market_cap_mismatch`).

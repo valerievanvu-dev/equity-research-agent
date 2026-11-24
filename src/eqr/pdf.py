@@ -198,25 +198,29 @@ def comps_table(a: Artifacts, refs: Refs, subject: str) -> list:
 def valuation_table(a: Artifacts, refs: Refs, subject: str) -> list:
     if not a.valuation:
         return [Paragraph("Valuation multiples were not retrieved in this run.", SMALL)]
-    header = ["Ticker", "Price ($)", "Price date", "Mkt cap ($M)", "EV ($M)", "EV/Sales", "EV/EBIT", "P/E",
-              "FCF yield", "Flags", "Refs"]
+    header = ["Ticker", "Price ($)", "Price date", "Mkt cap ($M)", "EV ($M)", "EV/Sales", "Fwd EV/Sales", "Fwd growth",
+              "EV/EBIT", "P/E", "FCF yield", "Flags", "Refs"]
     rows, bold = [], set()
     for i, r in enumerate(a.valuation):
         if r["ticker"] == subject:
             bold.add(i)
         flags = ", ".join(r.get("flags", [])) + (" WITHHELD" if r.get("withheld") else "")
         rows.append([safe(r["ticker"]), fe(r.get("price")), safe(r.get("price_date") or "n/a"), fm(mv(r, "market_cap")),
-                     fm(mv(r, "enterprise_value")), fx(mv(r, "ev_sales")), fx(mv(r, "ev_ebit")), fx(mv(r, "pe")),
+                     fm(mv(r, "enterprise_value")), fx(mv(r, "ev_sales")), fx(mv(r, "ev_sales_fwd")),
+                     fp(mv(r, "revenue_growth_fwd_pct")), fx(mv(r, "ev_ebit")), fx(mv(r, "pe")),
                      fp(mv(r, "fcf_yield_pct")), safe(flags) or "-", marker(refs.cite([r["source"]]))])
     if a.valuation_calls == 1 and a.valuation_medians:
         md = lambda k: (a.valuation_medians.get(k) or {}).get("value")  # noqa: E731
-        rows.append(["Median", "", "", "", "", fx(md("ev_sales")), fx(md("ev_ebit")), fx(md("pe")),
+        rows.append(["Median", "", "", "", "", fx(md("ev_sales")), fx(md("ev_sales_fwd")), fp(md("revenue_growth_fwd_pct")),
+                     fx(md("ev_ebit")), fx(md("pe")),
                      fp(md("fcf_yield_pct")), "", ""])
         bold.add(len(rows) - 1)
-    widths = [36, 40, 48, 52, 52, 36, 38, 32, 38, 106, 47]
-    return [make_table(header, rows, widths, bold_rows=bold, small_cols={9}), Spacer(1, 3),
-            Paragraph("Multiples use the latest fiscal year, not last-twelve-months. Prices come from web pages "
-                      "(see references) and are verified in code, but treat flagged rows with caution.", SMALL)]
+    widths = [34, 36, 44, 46, 46, 34, 38, 38, 34, 28, 34, 70, 45]
+    return [make_table(header, rows, widths, bold_rows=bold, small_cols={11}), Spacer(1, 3),
+            Paragraph("Trailing multiples use the latest fiscal year, not last-twelve-months. Forward EV/Sales and growth "
+                      "use analyst consensus revenue for the first unreported fiscal year (blank where no estimate could "
+                      "be verified); growth is that year versus the last reported one. Prices and estimates come from web "
+                      "pages (see references) and are verified in code, but treat flagged rows with caution.", SMALL)]
 
 
 METHOD_LABEL = {"pe": "P/E", "ev_ebit": "EV/EBIT", "ev_sales": "EV/SALES"}

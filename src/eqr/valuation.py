@@ -3,8 +3,11 @@
 Honest limits, returned with every result:
 - Multiples use the latest FISCAL YEAR, not LTM, so they lag for companies with older year-ends.
 - EV = market cap + net_debt_proxy (long-term debt - cash). Excludes current debt, leases, minorities, preferred.
-- Price comes from web pages. A row whose price is conflicting/stale/unverified or whose implied market cap
-  disagrees with the page's market cap by >10% has its multiples withheld and is excluded from medians.
+- FORWARD metrics (ev_sales_fwd, revenue_growth_fwd_pct) use analyst consensus revenue for FY1, the first fiscal year
+  not yet reported (estimates.py, web, quote-verified). USD filers only; growth = FY1 / last reported year - 1 (annual).
+- Price comes from web pages. A row whose price is conflicting/stale/unverified, or whose implied market cap
+  (price x SEC shares) disagrees by >10% with EVERY quote-verified market cap found, has its multiples withheld and is
+  excluded from medians. The market cap printed on a price page is NOT used: it is unverified and pages disagree.
 """
 from __future__ import annotations
 
@@ -12,18 +15,23 @@ import statistics as st
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 
-from . import comps, edgar, fx, prices
+from . import comps, edgar, estimates, fx, prices
 
 MCAP_TOL = 0.10
 NOTES = [
     "Multiples use the latest fiscal year (not LTM); companies with older year-ends are less current.",
     "EV = market cap + net_debt_proxy (long-term debt - cash); excludes current debt, leases and minorities.",
     "Prices come from web search with verbatim-quote verification; check `flags` before relying on a row.",
+    "Price x SEC shares is cross-checked against a quote-verified market cap; market_cap_unverified means that check could not run.",
     "debt_assumed_zero: no long-term-debt tag in any year, so net debt = -cash; excluded from EV-multiple medians.",
     "check_outlier flags extreme multiples (often one-off items in the fiscal year): inspect before relying on them.",
+    "Forward (FY1) = consensus revenue for the first unreported fiscal year; fwd_* flags say how well it was verified.",
+    "ev_sales_fwd_per_10pt_growth = forward EV/Sales divided by forward growth in 10-point units (lower = cheaper per unit of growth).",
     "n/m means not meaningful (negative or zero earnings). Withheld rows are excluded from medians.",
 ]
-MULTIPLES = ("ev_sales", "ev_ebit", "pe", "fcf_yield_pct")
+MULTIPLES = ("ev_sales", "ev_ebit", "pe", "fcf_yield_pct", "ev_sales_fwd", "revenue_growth_fwd_pct",
+             "ev_sales_fwd_per_10pt_growth")
+_LIVE = object()  # sentinel: resolve the live estimate lookup at call time (tests patch it; None disables it)
 
 
 def _to_usd(m: dict, ccy: str, rate: float) -> dict:
@@ -39,8 +47,29 @@ def _to_usd(m: dict, ccy: str, rate: float) -> dict:
     return out
 
 
-def _row(ticker: str, today: date, price: dict, shares_fn, comps_fn, fx_fn=fx.get_rate,
-         mcap_fn=prices.get_market_cap) -> dict:
+def _forward(row: dict, flags: list, srcs: set, ev: float, rev: float, ccy: str, est: dict, put) -> None:
+    """Forward EV/Sales and growth from verified consensus FY1 revenue. Never estimated or filled in by the model."""
+    flags.extend(est.get("flags", []))
+    if ccy != "USD":  # web estimates are quoted in USD but a foreign filer's reporting currency is not: do not mix them
+        flags.append("fwd_skipped_non_usd")
+        return
+    if not est.get("usable") or not est.get("revenue_usd") or rev <= 0:
+        return
+    fwd = est["revenue_usd"]
+    srcs.update(est["sources"])
+    row["forward"] = {"basis": "consensus revenue, first unreported fiscal year (FY1)", "period_end": est["period_end"]}
+    put("fwd_revenue", fwd, "USD", [])
+    put("ev_sales_fwd", ev / fwd, "x", ["net_debt_proxy"])
+    growth = (fwd / rev - 1) * 100
+    put("revenue_growth_fwd_pct", growth, "percent", ["revenue"])
+    if growth > 0:
+        put("ev_sales_fwd_per_10pt_growth", (ev / fwd) / (growth / 10), "x", ["net_debt_proxy", "revenue"])
+    if not -50 <= growth <= 1000:
+        flags.append(f"check_outlier:revenue_growth_fwd_pct={growth:.1f}")  # kept, but inspect: a bad estimate or a merger
+
+
+def _row(ticker: str, today: date, price: dict, shares_fn, comps_fn, fx_fn=fx.get_rate, mc: dict | None = None,
+         est: dict | None = None) -> dict:
     c = comps_fn(ticker, today)
     m = c["metrics"]
     ccy = c.get("currency", "USD")
@@ -79,22 +108,28 @@ def _row(ticker: str, today: date, price: dict, shares_fn, comps_fn, fx_fn=fx.ge
             srcs.add(rate["source"])
 
     mcap = price["price"] * sh["shares"]
-    rep = price["market_cap_reported"]
-    if ccy != "USD" and not rep and mcap_fn:  # a dedicated, quote-verified market cap lookup, to check the ADR ratio
-        mc = mcap_fn(ticker, c["company"], today)
-        rep = mc.get("market_cap_usd")
-        srcs.update(mc.get("sources", []))
-        flags.extend(mc.get("flags", []))
-    if ccy != "USD" and not rep:  # without a market cap we cannot verify the ADR-to-share ratio
+    # Cross-check price x SEC shares (this catches share-count and ADR-ratio errors) against a market cap that was itself
+    # quote-verified. If ANY verified source agrees, the row passes; sources that disagree with each other are flagged.
+    mc = mc or {}
+    srcs.update(mc.get("sources", []))
+    flags.extend(mc.get("flags", []))
+    vals = mc.get("values") or ([mc["market_cap_usd"]] if mc.get("market_cap_usd") else [])
+    if any(abs(mcap / v - 1) <= MCAP_TOL for v in vals):
+        if max(vals) / min(vals) - 1 > MCAP_TOL:
+            flags.append("market_cap_sources_disagree")
+    elif vals:
+        closest = min(vals, key=lambda v: abs(v / mcap - 1))
+        flags.append(f"market_cap_mismatch:implied={mcap:,.0f},verified={closest:,.0f}")
+        row["withheld"] = True
+        row["sources"] = sorted(srcs)
+        return row
+    elif ccy != "USD":  # no verified market cap: the ADR-to-share ratio cannot be confirmed
         flags.append("adr_ratio_unverified")
         row["withheld"] = True
         row["sources"] = sorted(srcs)
         return row
-    if rep and abs(mcap / rep - 1) > MCAP_TOL:
-        flags.append(f"market_cap_mismatch:implied={mcap:,.0f},page={rep:,.0f}")
-        row["withheld"] = True
-        row["sources"] = sorted(srcs)
-        return row
+    else:
+        flags.append("market_cap_unverified")  # domestic row: keep it, but say the cross-check could not run
 
     def put(name, value, unit, inputs):
         if value is not None:
@@ -111,6 +146,8 @@ def _row(ticker: str, today: date, price: dict, shares_fn, comps_fn, fx_fn=fx.ge
         put("enterprise_value", ev, "USD", ["net_debt_proxy"])
         if "revenue" in m:
             put("ev_sales", ev / m["revenue"]["value"], "x", ["net_debt_proxy", "revenue"])
+            if est is not None:
+                _forward(row, flags, srcs, ev, m["revenue"]["value"], ccy, est, put)
         oi = m.get("operating_income")
         if oi and oi["value"] > 0:
             put("ev_ebit", ev / oi["value"], "x", ["net_debt_proxy", "operating_income"])
@@ -137,8 +174,10 @@ def _row(ticker: str, today: date, price: dict, shares_fn, comps_fn, fx_fn=fx.ge
 
 def get_valuation(tickers: list[str], today: date | None = None, *, price_fn=prices.get_price,
                   shares_fn=edgar.get_shares_outstanding, comps_fn=comps._company, fx_fn=fx.get_rate,
-                  mcap_fn=prices.get_market_cap) -> dict:
+                  mcap_fn=prices.get_market_cap, est_fn=_LIVE) -> dict:
     today = today or date.today()
+    if est_fn is _LIVE:
+        est_fn = estimates.get_revenue_estimate
     names: dict[str, str] = {}
     errors: dict[str, str] = {}
     for t in tickers:  # company names come from EDGAR; also fails fast on unknown tickers
@@ -146,12 +185,23 @@ def get_valuation(tickers: list[str], today: date | None = None, *, price_fn=pri
             names[t] = edgar.lookup(t)[1]
         except Exception as e:
             errors[t.upper()] = f"{type(e).__name__}: {e}"
-    with ThreadPoolExecutor(4) as ex:  # prices are network-bound and independent
+    with ThreadPoolExecutor(4) as ex:  # prices and market caps are network-bound and independent
         price_futs = {t: ex.submit(price_fn, t, names[t], today) for t in names}
+        mcap_futs = {t: ex.submit(mcap_fn, t, names[t], today) for t in names} if mcap_fn else {}
+        est_futs = {t: ex.submit(lambda t=t: est_fn(t, names[t], comps_fn(t, today)["period_end"], today))
+                    for t in names} if est_fn else {}
     rows = []
     for t in names:
         try:
-            rows.append(_row(t, today, price_futs[t].result(), shares_fn, comps_fn, fx_fn, mcap_fn))
+            try:
+                mc = mcap_futs[t].result() if t in mcap_futs else None
+            except Exception as e:  # a failed market-cap lookup weakens the cross-check, it does not blank the row
+                mc = {"flags": [f"mcap_lookup_error:{type(e).__name__}"]}
+            try:
+                est = est_futs[t].result() if t in est_futs else None
+            except Exception as e:  # forward data is an extra: a failed lookup flags the row, it never blanks it
+                est = {"flags": [f"fwd_lookup_error:{type(e).__name__}"]}
+            rows.append(_row(t, today, price_futs[t].result(), shares_fn, comps_fn, fx_fn, mc, est))
         except Exception as e:
             errors[t.upper()] = f"{type(e).__name__}: {e}"
     medians = {}

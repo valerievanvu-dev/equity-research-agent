@@ -26,7 +26,10 @@ Rules:
    valuation multiples, and do not invent any. Compare companies by period_end, not fiscal-year labels.
 10. Valuation: after get_comps, call get_valuation with the same tickers. Copy values EXACTLY into `valuation`,
    including each row's flags. Never use a multiple from a withheld row, never estimate a price or multiple yourself, and
-   say in open_questions which rows were withheld and why. Mention that multiples use the latest fiscal year, not LTM.
+   say in open_questions which rows were withheld and why. Mention that trailing multiples use the latest fiscal year, not LTM. If a row has ev_sales_fwd and
+   revenue_growth_fwd_pct (consensus FY1 revenue), report them next to the trailing figures and, for a fast grower
+   (forward growth above ~25%), lead with forward EV/Sales and growth: the trailing multiple overstates it. Say plainly
+   when forward data is missing, single-sourced (fwd_single_source) or skipped (fwd_skipped_non_usd).
 11. Call get_financials ONCE with no `metrics` argument (returns all metrics for 5 years): the PDF report prints
    the full financial table from that call.
 12. Recommendation: after get_valuation, call get_price_target ONCE with the same peers. Propose bear/base/bull
