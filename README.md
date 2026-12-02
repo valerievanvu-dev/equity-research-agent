@@ -36,6 +36,19 @@ grader fails any note that differs from the computed result. Three methods, pick
 | `pe` | EPS **and** operating income are positive | EPS |
 | `ev_ebit` | EBIT is positive | EBIT |
 | `ev_sales` | loss-making or pre-profit | revenue |
+| `ev_sales_fwd` | loss-making or fast-growing, with a verified analyst consensus (USD filers) | revenue **vs consensus** (+/-50%) |
+
+`ev_sales_fwd` (preferred for fast growers) prices off the **verified analyst consensus revenue for the fiscal year nearest
+the 12-month horizon** (FY2 for a December year-end seen in December: FY1 is almost over), found by `estimates.py` under the
+same guards as prices (verbatim quote, right fiscal year, sources within 10%). The model does **not** extrapolate growth: its
+scenarios are only how far revenue lands from that consensus (+/-50%) and a target EV/Sales on it, anchored to the company's
+own current forward multiple. It cannot rate a company with no verified consensus (the agent falls back to `ev_sales`).
+Time between now and the target year is not modelled, and consensus pages can be stale or wrong, so conviction stays Low for
+loss-makers and drops further for a single-source consensus.
+
+If a company's share count is only a weighted-average fallback (no cover-page count) and a quote-verified market cap lies
+within 30% of price x shares, the share count is inferred from that market cap and flagged `shares_from_verified_market_cap`
+(a fast issuer's weighted average lags). A real cover-page count is never overridden.
 
 `ev_sales` ignores cash burn, funding needs and dilution, so it is **always flagged low conviction**. Conviction also drops
 on unanchored multiples, few peers, wide scenario dispersion, an uncertain price, or other data flags. Prices come from
