@@ -199,28 +199,32 @@ def comps_table(a: Artifacts, refs: Refs, subject: str) -> list:
 def valuation_table(a: Artifacts, refs: Refs, subject: str) -> list:
     if not a.valuation:
         return [Paragraph("Valuation multiples were not retrieved in this run.", SMALL)]
-    header = ["Ticker", "Price ($)", "Price date", "Mkt cap ($M)", "EV ($M)", "EV/Sales", "EV/EBIT", "P/E",
-              "FCF yield", "Flags", "Refs"]
+    header = ["Ticker", "Price ($)", "Price date", "Mkt cap ($M)", "EV ($M)", "EV/Sales", "Fwd EV/Sales", "Fwd growth",
+              "EV/EBIT", "P/E", "FCF yield", "Flags", "Refs"]
     rows, bold = [], set()
     for i, r in enumerate(a.valuation):
         if r["ticker"] == subject:
             bold.add(i)
         flags = ", ".join(r.get("flags", [])) + (" WITHHELD" if r.get("withheld") else "")
         rows.append([safe(r["ticker"]), fe(r.get("price")), safe(r.get("price_date") or "n/a"), fm(mv(r, "market_cap")),
-                     fm(mv(r, "enterprise_value")), fx(mv(r, "ev_sales")), fx(mv(r, "ev_ebit")), fx(mv(r, "pe")),
+                     fm(mv(r, "enterprise_value")), fx(mv(r, "ev_sales")), fx(mv(r, "ev_sales_fwd")),
+                     fp(mv(r, "revenue_growth_fwd_pct")), fx(mv(r, "ev_ebit")), fx(mv(r, "pe")),
                      fp(mv(r, "fcf_yield_pct")), safe(flags) or "-", marker(refs.cite([r["source"]]))])
     if a.valuation_calls == 1 and a.valuation_medians:
         md = lambda k: (a.valuation_medians.get(k) or {}).get("value")  # noqa: E731
-        rows.append(["Median", "", "", "", "", fx(md("ev_sales")), fx(md("ev_ebit")), fx(md("pe")),
+        rows.append(["Median", "", "", "", "", fx(md("ev_sales")), fx(md("ev_sales_fwd")), fp(md("revenue_growth_fwd_pct")),
+                     fx(md("ev_ebit")), fx(md("pe")),
                      fp(md("fcf_yield_pct")), "", ""])
         bold.add(len(rows) - 1)
-    widths = [36, 40, 48, 52, 52, 36, 38, 32, 38, 106, 47]
-    return [make_table(header, rows, widths, bold_rows=bold, small_cols={9}), Spacer(1, 3),
-            Paragraph("Multiples use the latest fiscal year, not last-twelve-months. Prices come from web pages "
-                      "(see references) and are verified in code, but treat flagged rows with caution.", SMALL)]
+    widths = [34, 36, 44, 46, 46, 34, 38, 38, 34, 28, 34, 70, 45]
+    return [make_table(header, rows, widths, bold_rows=bold, small_cols={11}), Spacer(1, 3),
+            Paragraph("Trailing multiples use the latest fiscal year, not last-twelve-months. Forward EV/Sales and growth "
+                      "use analyst consensus revenue for the first unreported fiscal year (blank where no estimate could "
+                      "be verified); growth is that year versus the last reported one. Prices and estimates come from web "
+                      "pages (see references) and are verified in code, but treat flagged rows with caution.", SMALL)]
 
 
-METHOD_LABEL = {"pe": "P/E", "ev_ebit": "EV/EBIT", "ev_sales": "EV/SALES"}
+METHOD_LABEL = {"pe": "P/E", "ev_ebit": "EV/EBIT", "ev_sales": "EV/SALES", "ev_sales_fwd": "EV/SALES FWD"}
 RATING_COLORS = {"Buy": colors.HexColor("#1B7F3B"), "Hold": colors.HexColor("#B7791F"), "Sell": colors.HexColor("#B42318")}
 
 
@@ -261,8 +265,10 @@ def target_section(a: Artifacts, note: ResearchNote, refs: Refs) -> list:
         return []
     out: list = [Paragraph("Price target and rating derivation", H2),
                  Paragraph(f"<b>Rating rule (fixed in code):</b> {safe(rec.get('rating_rule', 'see methodology'))}", BASE)]
-    unit = {"pe": "EPS growth", "ev_ebit": "EBIT growth", "ev_sales": "Revenue growth"}.get(rec["method"], "Growth")
-    mult = {"pe": "Target P/E", "ev_ebit": "Target EV/EBIT", "ev_sales": "Target EV/Sales"}.get(rec["method"], "Target multiple")
+    unit = {"pe": "EPS growth", "ev_ebit": "EBIT growth", "ev_sales": "Revenue growth",
+                                                                    "ev_sales_fwd": "Revenue vs consensus"}.get(rec["method"], "Growth")
+    mult = {"pe": "Target P/E", "ev_ebit": "Target EV/EBIT", "ev_sales": "Target EV/Sales",
+                                                                    "ev_sales_fwd": "Target fwd EV/Sales"}.get(rec["method"], "Target multiple")
     rows = [[safe(s["name"]).title(), f"{s['weight'] * 100:.0f}%", f"{s['growth_pct']:+.1f}%", f"{s['multiple']:.1f}x",
              f"${s['price']:,.2f}", f"{(s['price'] / rec['current_price'] - 1) * 100:+.1f}%"] for s in rec["scenarios"]]
     rows.append(["Probability-weighted target", "100%", "", "", f"${rec['price_target']:,.2f}",
@@ -275,6 +281,15 @@ def target_section(a: Artifacts, note: ResearchNote, refs: Refs) -> list:
         out.append(Paragraph(f"Anchors: current {safe(rec['method'])} multiple {fx(cur)}; peer median {fx(med)} "
                              f"(n={anchors.get('peers_in_median', 0)}). Dividend yield uses the last declared dividend "
                              f"per share.", SMALL))
+    cons = rec.get("consensus")
+    if cons:
+        vals = cons.get("values") or []
+        spread = f" ({len(vals)} source values, {min(vals) / 1e9:,.2f}B to {max(vals) / 1e9:,.2f}B)" if vals else ""
+        out.append(Paragraph(f"<b>Target-year consensus revenue:</b> ${cons['revenue_usd'] / 1e9:,.2f}B for the fiscal year ending "
+                             f"{safe(cons['period_end'])}{safe(spread)} " + marker(refs.cite(cons.get("sources", []))) +
+                             ". The scenario column above is each case's deviation from this figure, so the agent cannot "
+                             "assume a growth rate of its own. Verified quotes from web pages; flags: "
+                             + safe(", ".join(cons.get("flags") or []) or "none") + ".", SMALL))
     out.append(Paragraph("Scenario assumptions (the model's judgement, with its evidence)", H2))
     for s in rec["scenarios"]:
         out.append(Paragraph(f"<b>{safe(s['name']).title()}:</b> {rich(s.get('rationale', ''), refs)}", BULLET, bulletText="-"))
