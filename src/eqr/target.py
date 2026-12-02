@@ -52,6 +52,10 @@ def _check_fundamentals(method: str, f: dict) -> None:
     if method == "pe":
         if not f.get("eps_diluted") or f["eps_diluted"] <= 0:
             raise ValueError("diluted EPS is missing or not positive: use method 'ev_sales' (or 'ev_ebit' if EBIT is positive)")
+        oi = f.get("operating_income")
+        if oi is not None and oi <= 0:
+            raise ValueError("operating income is not positive, so positive EPS must come from non-operating items (gains, "
+                             "tax): a P/E target is not meaningful here. Use method 'ev_sales'.")
         return
     key, hint = ("operating_income", "use method 'ev_sales'") if method == "ev_ebit" else ("revenue", "no revenue multiple is possible")
     if not f.get(key) or f[key] <= 0:

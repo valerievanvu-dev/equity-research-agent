@@ -63,6 +63,7 @@ class Artifacts:
     valuation_calls: int = 0
     price_target: dict | None = None
     notes: list[str] = field(default_factory=list)
+    fin_notes: list[str] = field(default_factory=list)
     inputs_of: dict[str, set[str]] = field(default_factory=dict)  # derived source id -> underlying source ids
     titles: dict[str, str] = field(default_factory=dict)  # web url -> page title
 
@@ -80,7 +81,12 @@ def artifacts_from_trace(trace: dict) -> Artifacts:
         if name == "get_financials":
             a.company = res.get("company") or a.company
             a.currency, a.taxonomy = res.get("currency", a.currency), res.get("taxonomy", a.taxonomy)
-            for metric, rows in res.get("metrics", {}).items():
+            kept, omitted = edgar.keep_reporting_currency(res.get("metrics", {}), a.currency)  # also fixes older traces
+            if omitted:
+                note = edgar.omitted_note(omitted, a.currency)
+                if note not in a.fin_notes:
+                    a.fin_notes.append(note)
+            for metric, rows in kept.items():
                 for r in rows:
                     a.financials.setdefault(metric, {})[r["fiscal_year"]] = r
         elif name == "get_comps":

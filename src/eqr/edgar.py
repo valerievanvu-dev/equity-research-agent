@@ -137,6 +137,42 @@ def _currency(unit: str) -> str:
     return unit.split("/")[0].upper()
 
 
+def currency_of(unit: str) -> str | None:
+    """Currency code of a unit: 'USD' -> USD, 'RUB/shares' -> RUB. None for non-currency units such as 'shares'."""
+    head = unit.split("/")[0]
+    return head.upper() if len(head) == 3 and head.isalpha() else None
+
+
+def keep_reporting_currency(metrics: dict, currency: str) -> tuple[dict, list[dict]]:
+    """Drop rows reported in a different currency than the latest one.
+
+    Nebius (ex-Yandex) filed FY2021-23 in rubles and FY2024-25 in dollars. Putting them in one series produced
+    "revenue growth -100%" and an 800-billion-dollar FY2023. Rows in other currencies are not comparable, so they are
+    omitted (and reported) rather than converted at a guessed rate. Returns (kept, omitted).
+    """
+    kept: dict[str, list[dict]] = {}
+    omitted: list[dict] = []
+    for metric, rows in metrics.items():
+        keep = []
+        for r in rows:
+            c = currency_of(r["unit"])
+            if c is not None and c != currency:
+                omitted.append({"metric": metric, "fiscal_year": r["fiscal_year"], "unit": r["unit"]})
+            else:
+                keep.append(r)
+        if keep:
+            kept[metric] = keep
+    return kept, omitted
+
+
+def omitted_note(omitted: list[dict], currency: str) -> str:
+    years = sorted({o["fiscal_year"] for o in omitted})
+    span = f"FY{years[0]}" if len(years) == 1 else f"FY{years[0]}-FY{years[-1]}"
+    curs = "/".join(sorted({currency_of(o["unit"]) or o["unit"] for o in omitted}))
+    return (f"Omitted {span} ({len(years)} year{'s' if len(years) > 1 else ''}) reported in {curs}: not comparable with "
+            f"the {currency} series (typically a change of reporting currency), so they are left out, not converted.")
+
+
 def _derive_dps(ifrs: dict, years: int, ticker: str) -> list[dict]:
     """Approximate dividends per share = cash dividends paid / weighted average shares, when no DPS concept exists."""
     div = next((ifrs[c] for c in DIVIDENDS_PAID_IFRS if c in ifrs), None)
@@ -214,10 +250,14 @@ def get_financials(ticker: str, metrics: list[str] | None = None, years: int = 5
         out[m] = rows
     rev = out.get("revenue") or next(iter(out.values()), [])
     currency = _currency(rev[0]["unit"]) if rev else "USD"
+    out, omitted = keep_reporting_currency(out, currency)
+    missing += [m for m in wanted if m not in out and m not in missing]  # a metric only reported in another currency
+    if omitted:
+        notes.append(omitted_note(omitted, currency))
     if use_ifrs:
         notes.append(f"IFRS filer (Form 20-F/40-F): values are in {currency}, not USD.")
     return {"ticker": ticker.upper(), "company": name, "taxonomy": "ifrs-full" if use_ifrs else "us-gaap",
-            "currency": currency, "metrics": out, "not_found": missing, "notes": notes}
+            "currency": currency, "metrics": out, "not_found": missing, "notes": notes, "omitted": omitted}
 
 
 def get_shares_outstanding(ticker: str) -> dict:
