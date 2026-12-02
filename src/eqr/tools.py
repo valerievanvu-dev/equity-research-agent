@@ -89,9 +89,12 @@ TOOLS: list[dict] = [
         "name": "get_valuation",
         "description": (
             "Valuation multiples per company: price (web, verified) x shares (SEC cover page), EV/Sales, EV/EBIT, P/E, "
-            "FCF yield, plus peer medians, all computed in code. Check each row's `flags` and `withheld`: withheld rows "
+            "FCF yield, plus FORWARD EV/Sales (ev_sales_fwd), forward revenue growth (revenue_growth_fwd_pct) and "
+            "ev_sales_fwd_per_10pt_growth where a verified analyst consensus exists, plus peer medians, all computed in code. Check each row's `flags` and `withheld`: withheld rows "
             "have no multiples because the price was conflicting, stale, unverified or failed a market-cap check. "
-            "Multiples use the latest fiscal year, not LTM. Copy values exactly; never recompute or invent a price."
+            "Trailing multiples use the latest fiscal year, not LTM; forward metrics use consensus revenue for the first "
+            "unreported fiscal year (USD filers only; absent when no estimate could be verified). Copy values exactly; "
+            "never recompute or invent a price or an estimate."
         ),
         "input_schema": {
             "type": "object",

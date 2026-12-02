@@ -1382,3 +1382,127 @@ def test_pe_target_requires_profit_from_operations():
     r = get_price_target("AAA", ["P"], "ev_sales", EVS,                          # the revenue method still works for that company
                          valuation_fn=_val(price=50.0, eps=0.33, oi=-611.0, nd=-500.0, shares=100.0, dps=None, rev=1000.0))
     assert r["method"] == "ev_sales" and r["conviction"] == "Low"
+
+
+# ------------------------------------------------------------------ forward EV/Sales and growth (consensus FY1 revenue)
+def _est_search(excerpt, url="https://s.example/est"):
+    return lambda **k: {"results": [{"url": url, "publish_date": "2026-11-20", "excerpts": [excerpt]}]}
+
+
+def _est_extract(*cands):
+    import json
+    return lambda model, system, user: json.dumps({"candidates": list(cands)})
+
+
+def test_estimate_guards_block_invented_wrong_year_and_conflicting_numbers():
+    from datetime import date
+    from eqr import estimates as e
+
+    today = date(2026, 11, 24)
+    text = "Analysts expect revenue of $137.0B for fiscal 2027 and $90.0B for fiscal 2026."
+    good = {"revenue_usd": 137e9, "fiscal_year": 2027, "period_end": "2027-12", "url": "https://s.example/est",
+            "quote": "revenue of $137.0B for fiscal 2027"}
+
+    def run(*cands, excerpt=text):
+        return e._get_revenue_estimate_impl("ZZZ", "Zed", "2026-12-31", today, search=_est_search(excerpt), extract=_est_extract(*cands))
+
+    out = run(good)
+    assert out["usable"] and out["revenue_usd"] == 137e9 and "fwd_single_source" in out["flags"]
+    assert out["period_end"] == "2027-12-31"
+    # invented number: quote not in the excerpts
+    assert not run({**good, "quote": "revenue of $150.0B for fiscal 2027"})["usable"]
+    # the number is not in its own quote
+    assert not run({**good, "revenue_usd": 150e9})["usable"]
+    # a quote from a URL that was never returned
+    assert not run({**good, "url": "https://evil.example/x"})["usable"]
+    # right quote, wrong fiscal year (FY2026 revenue is not FY1): ignored, not guessed
+    wrong = run({"revenue_usd": 90e9, "fiscal_year": 2026, "period_end": "2026-12", "url": "https://s.example/est",
+                 "quote": "$90.0B for fiscal 2026"})
+    assert not wrong["usable"] and "fwd_wrong_year_ignored:1" in wrong["flags"]
+    # year label only is accepted but flagged
+    label = run({**good, "period_end": None})
+    assert label["usable"] and "fwd_year_label_only" in label["flags"]
+    # two sources more than 10% apart: a conflict, not an average
+    two = {"results": [{"url": "https://a.example/1", "publish_date": None, "excerpts": ["FY2027 revenue estimate $137.0B"]},
+                       {"url": "https://b.example/2", "publish_date": None, "excerpts": ["FY2027 revenue estimate $181.0B"]}]}
+    conf = e._get_revenue_estimate_impl("ZZZ", "Zed", "2026-12-31", today, search=lambda **k: two, extract=_est_extract(
+        {"revenue_usd": 137e9, "fiscal_year": 2027, "url": "https://a.example/1", "quote": "FY2027 revenue estimate $137.0B"},
+        {"revenue_usd": 181e9, "fiscal_year": 2027, "url": "https://b.example/2", "quote": "FY2027 revenue estimate $181.0B"}))
+    assert not conf["usable"] and "fwd_estimate_conflict" in conf["flags"]
+    # FY1 already ended: no search at all
+    ended = e._get_revenue_estimate_impl("ZZZ", "Zed", "2024-12-31", today, search=lambda **k: 1 / 0, extract=None)
+    assert not ended["usable"] and ended["flags"] == ["fwd_fy_already_ended"]
+
+
+def test_valuation_adds_forward_ev_sales_growth_and_survives_missing_estimates(monkeypatch):
+    from datetime import date
+    from eqr import valuation as v
+
+    def metric(val, unit="USD", src="s"):
+        return {"value": val, "unit": unit, "sources": [f"edgar:{src}"]}
+    base = {"revenue": metric(1000, src="rev"), "operating_income": metric(100, src="oi"),
+            "eps_diluted": metric(2.0, "USD/shares", "eps"), "net_debt_proxy": metric(200, src="nd")}
+    comps_fn = lambda t, today: {"company": t, "metrics": {**base}, "period_end": "2025-12-31", "stale": False}
+    shares_fn = lambda t: {"shares": 10.0, "as_of": "2026-02-01", "multi_class": False, "source": f"edgar:shares:{t}"}
+    price = {"price": 30.0, "as_of": "2026-11-18", "market_cap_reported": 300.0, "sources": ["web:https://a"], "flags": [], "usable": True}
+    monkeypatch.setattr(v.edgar, "lookup", lambda t: (1, t))
+    seen = []
+
+    def est_fn(t, name, period_end, today):
+        seen.append((t, period_end))  # the period_end passed is the last REPORTED year; the module adds one year
+        if t == "BOOM":
+            return {"usable": True, "revenue_usd": 2000.0, "period_end": "2026-12-31", "sources": ["web:https://est"], "flags": []}
+        if t == "BAD":
+            raise RuntimeError("search down")
+        return {"usable": False, "revenue_usd": None, "sources": [], "flags": ["fwd_no_verified_estimate"]}
+
+    out = v.get_valuation(["BOOM", "NOEST", "BAD"], date(2026, 11, 24), price_fn=lambda t, n, d: price, shares_fn=shares_fn,
+                          comps_fn=comps_fn, mcap_fn=lambda t, n, d: _mcap(300.0)(t, n, d), est_fn=est_fn)
+    rows = {r["ticker"]: r for r in out["rows"]}
+    m = rows["BOOM"]["metrics"]
+    assert m["ev_sales"]["value"] == 0.5                      # trailing: EV 500 / revenue 1000
+    assert m["ev_sales_fwd"]["value"] == 0.25                 # forward: EV 500 / consensus 2000
+    assert m["revenue_growth_fwd_pct"]["value"] == 100.0      # 2000 / 1000 - 1
+    assert m["ev_sales_fwd_per_10pt_growth"]["value"] == 0.03  # 0.25x per (100% / 10), rounded to 2dp
+    assert "web:https://est" in rows["BOOM"]["sources"] and rows["BOOM"]["forward"]["period_end"] == "2026-12-31"
+    for t, flag in (("NOEST", "fwd_no_verified_estimate"), ("BAD", "fwd_lookup_error:RuntimeError")):
+        assert flag in rows[t]["flags"] and "ev_sales_fwd" not in rows[t]["metrics"] and "ev_sales" in rows[t]["metrics"]
+        assert not rows[t]["withheld"]                         # a missing estimate never blanks the row
+    assert out["medians"]["ev_sales_fwd"]["n"] == 1 and out["medians"]["ev_sales"]["n"] == 3
+    assert ("BOOM", "2025-12-31") in seen
+
+
+def test_forward_metrics_are_skipped_for_foreign_filers_and_estimates_are_disabled_with_none(monkeypatch):
+    from datetime import date
+    from eqr import valuation as v
+
+    def metric(val, unit, src="s"):
+        return {"value": val, "unit": unit, "sources": [f"edgar:{src}"]}
+    eur = {"revenue": metric(1000, "EUR"), "net_debt_proxy": metric(0, "EUR"), "eps_diluted": metric(1.0, "EUR/shares")}
+    comps_fn = lambda t, today: {"company": t, "currency": "EUR", "metrics": dict(eur), "period_end": "2025-12-31", "stale": False}
+    shares_fn = lambda t: {"shares": 10.0, "as_of": "2026-02-01", "multi_class": False, "source": "edgar:sh"}
+    monkeypatch.setattr(v.edgar, "lookup", lambda t: (1, t))
+    est = {"usable": True, "revenue_usd": 5000.0, "period_end": "2026-12-31", "sources": ["web:https://est"], "flags": []}
+    common = dict(price_fn=lambda t, n, d: _usd_price(mcap=240.0), shares_fn=shares_fn, comps_fn=comps_fn,
+                  fx_fn=lambda a, b, d: {"rate": 1.08, "source": "fx:ecb"}, mcap_fn=lambda t, n, d: _mcap(240.0)(t, n, d))
+    row = v.get_valuation(["U"], date(2026, 11, 24), est_fn=lambda *a: est, **common)["rows"][0]
+    assert "fwd_skipped_non_usd" in row["flags"] and "ev_sales_fwd" not in row["metrics"] and "ev_sales" in row["metrics"]
+    off = v.get_valuation(["U"], date(2026, 11, 24), est_fn=None, **common)["rows"][0]
+    assert not any(f.startswith("fwd_") for f in off["flags"])
+
+
+def test_estimate_quotes_match_markdown_escaped_pages_and_a_stray_source_is_dropped():
+    from datetime import date
+    from eqr import estimates as e
+
+    pages = {"https://a.example/1": r"|Avg. Estimate |1\.65B |6\.32B |8\.17B |", "https://b.example/2": "Revenue This Year\n\n6\\.32B\n\nfrom 4.68B",
+             "https://c.example/3": "analysts' average estimate of $6.01 billion", "https://d.example/4": "product revenue estimate of $4.00 billion"}
+    res = {"results": [{"url": u, "publish_date": None, "excerpts": [t]} for u, t in pages.items()]}
+    mk = lambda v, u, q: {"revenue_usd": v, "fiscal_year": 2027, "period_end": "2027-01", "url": u, "quote": q}
+    out = e._get_revenue_estimate_impl("SNOW", "Snowflake", "2026-01-31", date(2026, 11, 24), search=lambda **k: res, extract=_est_extract(
+        mk(6.32e9, "https://a.example/1", "|Avg. Estimate |1.65B |6.32B |8.17B |"),     # the model un-escaped the dots
+        mk(6.32e9, "https://b.example/2", "Revenue This Year 6.32B"),
+        mk(6.01e9, "https://c.example/3", "average estimate of $6.01 billion"),
+        mk(4.0e9, "https://d.example/4", "product revenue estimate of $4.00 billion")))
+    assert out["usable"] and out["revenue_usd"] == 6.32e9
+    assert "fwd_outlier_dropped:1" in out["flags"] and "web:https://d.example/4" not in out["sources"]

@@ -96,6 +96,21 @@ uv run eqr-track buys --refresh-prices                                 # the cur
   Buy now / low conviction / wait for a dip (with the exact "buy below" price) / refresh the note first / review by hand.
   Only the price is refreshed; if the price is not verified the logged price is used and marked `*`.
 
+## Comparing search providers (Parallel vs Exa vs Tavily)
+
+```bash
+export EXA_API_KEY=... TAVILY_API_KEY=...
+uv run python evals/search_bench.py --tickers ELF ULTA MO PM COTY --repeat 3 \
+    --price parallel=<usd> --price exa=<usd> --price tavily=<usd> --truth evals/price_truth.jsonl
+```
+
+Runs the agent's own price lookup through each provider with everything else fixed (extraction model, verbatim-quote check,
+staleness and conflict rules; caches bypassed). Reports hard-error rate, usable rate, wrong-price rate, latency p50/p95, and
+**cost per usable / per correct price**. Prices are never built in: pass each provider's current per-request price (a cost reported
+in a response, as Exa does, wins). `--truth` is a JSONL of `{"ticker", "price"}` you trust for the day; without it the wrong rate is
+measured against the cross-provider median, a weaker check. Raw rows go to `evals/results/`. Exa and Tavily are not given Parallel's
+max-age fetch policy, which is a real product difference and may show up as stale prices.
+
 ## Foreign filers (IFRS, Form 20-F) and currency
 
 Companies like Unilever (UL) file a 20-F with IFRS figures in their own currency instead of a US-GAAP 10-K.
@@ -113,6 +128,12 @@ Companies like Unilever (UL) file a 20-F with IFRS figures in their own currency
   withheld (`market_cap_mismatch`); if none can be verified a domestic row is kept and flagged `market_cap_unverified`.
   The market cap printed on a price page is never used: it is unverified, and pages disagree (NVDA showed $3.03T and
   $3.99T for the same price).
+- **Forward EV/Sales and growth (`estimates.py`):** filings are history, so trailing EV/Sales overstates the multiple of a
+  fast grower. `get_valuation` also returns `ev_sales_fwd` (EV / consensus revenue for the first *unreported* fiscal year,
+  "FY1"), `revenue_growth_fwd_pct` (FY1 / last reported year - 1, an annual rate) and `ev_sales_fwd_per_10pt_growth`
+  (forward multiple per 10 points of growth). The estimate comes from web search under the same guards as prices: a verbatim
+  quote containing the number, a returned URL, the right fiscal year (else ignored), sources within 10%. A row with no
+  verified estimate simply has no forward columns (flags `fwd_*` say why); USD filers only (`fwd_skipped_non_usd`).
 - **One snapshot per run:** price and market-cap lookups are remembered for 15 minutes (`EQR_QUOTE_MEMO_SECONDS`, 0
   disables), so `get_valuation` and `get_price_target` always see the same quote and cannot reach opposite verdicts.
 - **ADR ratio guard:** the share count is for ordinary shares while the US price is per ADS. A foreign row is only

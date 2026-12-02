@@ -38,7 +38,7 @@ class CompsRow(BaseModel):
 class ValuationRow(BaseModel):
     ticker: str
     price_date: str | None = Field(default=None, description="Date of the price used, exactly as in get_valuation")
-    metrics: dict[str, float] = Field(description="Copy exactly from get_valuation: ev_sales, ev_ebit, pe, fcf_yield_pct, market_cap, ...")
+    metrics: dict[str, float] = Field(description="Copy exactly from get_valuation: ev_sales, ev_ebit, pe, fcf_yield_pct, market_cap, ev_sales_fwd, revenue_growth_fwd_pct, ...")
     flags: list[str] = Field(default_factory=list, description="Copy the row's flags")
     sources: list[str] = Field(min_length=1, description="The row's `source` id and/or `sources` from get_valuation")
 
