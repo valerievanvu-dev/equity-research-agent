@@ -33,7 +33,7 @@ grader fails any note that differs from the computed result. Three methods, pick
 
 | Method | Use when | Growth is on |
 |---|---|---|
-| `pe` | EPS is positive | EPS |
+| `pe` | EPS **and** operating income are positive | EPS |
 | `ev_ebit` | EBIT is positive | EBIT |
 | `ev_sales` | loss-making or pre-profit | revenue |
 
@@ -118,6 +118,9 @@ Companies like Unilever (UL) file a 20-F with IFRS figures in their own currency
 - **ADR ratio guard:** the share count is for ordinary shares while the US price is per ADS. A foreign row is only
   valued if a quote-verified **market cap** (a dedicated lookup) agrees with price x shares within 10%; otherwise it
   is withheld (`adr_ratio_unverified` or `market_cap_mismatch`).
+- **Change of reporting currency:** a company can switch currency (Nebius, ex-Yandex, filed FY2021-23 in rubles and
+  FY2024-25 in dollars). Only the years in the latest currency are kept, the omitted years are named in a note, and growth
+  is never computed across the switch. Mixing them gave "revenue growth -100%" and an $800-billion FY2023.
 - **Limits:** net debt for IFRS filers uses non-current bonds only (no other borrowings or leases); the 20-F text has
   no 10-K item sections, so named-section reads fail and the agent pages the full document; only currencies in the
   ECB set can be converted (otherwise `fx_unavailable` and the row is withheld).

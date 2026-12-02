@@ -964,6 +964,9 @@ def test_pdf_labels_the_reporting_currency_for_foreign_filers(tmp_path):
     tr = _fake_trace()
     fin = _json.loads(tr["messages"][1]["content"][0]["content"])
     fin["currency"], fin["taxonomy"] = "EUR", "ifrs-full"
+    for rows in fin["metrics"].values():                       # a real EUR filer reports its rows in EUR
+        for r in rows:
+            r["unit"] = "EUR"
     tr["messages"][1]["content"][0]["content"] = _json.dumps(fin)
     comps_res = _json.loads(tr["messages"][3]["content"][0]["content"])
     comps_res["rows"][0]["currency"] = "EUR"
@@ -1297,3 +1300,85 @@ def test_market_cap_lookup_exposes_every_verified_value():
         {"market_cap_usd": 3.99e12, "url": "https://g.com/n", "quote": "Market Cap 3.99T"}]})
     r = prices._get_market_cap_impl("NVDA", "NVIDIA", date(2026, 11, 24), search=pages, extract=ext)
     assert r["market_cap_usd"] is None and "mcap_conflict" in r["flags"] and r["values"] == [3.03e12, 3.99e12]
+
+
+# ------------------------------------------------------------------ one reporting currency per series; P/E needs operating profit
+def test_keep_reporting_currency_drops_other_currencies_only():
+    from eqr import edgar
+
+    rows = lambda *specs: [{"fiscal_year": fy, "unit": u, "value": 1.0} for fy, u in specs]   # noqa: E731
+    metrics = {"revenue": rows((2025, "USD"), (2024, "USD"), (2023, "RUB")),
+               "eps_diluted": rows((2025, "USD/shares"), (2023, "RUB/shares")),
+               "share_count": rows((2025, "shares")),                    # a non-currency unit is never dropped
+               "old_only": rows((2023, "RUB"))}
+    kept, omitted = edgar.keep_reporting_currency(metrics, "USD")
+    assert [r["fiscal_year"] for r in kept["revenue"]] == [2025, 2024]
+    assert [r["fiscal_year"] for r in kept["eps_diluted"]] == [2025]
+    assert "share_count" in kept and "old_only" not in kept
+    assert {(o["metric"], o["fiscal_year"]) for o in omitted} == {("revenue", 2023), ("eps_diluted", 2023), ("old_only", 2023)}
+    note = edgar.omitted_note(omitted, "USD")
+    assert "Omitted FY2023" in note and "RUB" in note and "not converted" in note
+
+
+def test_get_financials_omits_years_reported_in_another_currency(monkeypatch):
+    from eqr import edgar
+
+    facts = {"us-gaap": {
+        "RevenueFromContractWithCustomerExcludingAssessedTax": {"units": {"USD": [_fact(2025, 530e6), _fact(2024, 117e6)], "RUB": [_fact(2023, 800e9)]}},
+        "NetIncomeLoss": {"units": {"USD": [_fact(2025, 82e6), _fact(2024, -641e6)], "RUB": [_fact(2023, 19e9)]}},
+        "Assets": {"units": {"RUB": [_fact(2023, 786e9)]}}}}                     # a metric only ever reported in rubles
+    monkeypatch.setattr(edgar, "lookup", lambda t: (1, "Nebius-like"))
+    monkeypatch.setattr(edgar, "_fetch", lambda *a, **k: {"facts": facts})
+    r = edgar.get_financials("NBIS", ["revenue", "net_income", "total_assets"])
+    assert r["currency"] == "USD" and [x["fiscal_year"] for x in r["metrics"]["revenue"]] == [2025, 2024]
+    assert [x["fiscal_year"] for x in r["metrics"]["net_income"]] == [2025, 2024]
+    assert "total_assets" in r["not_found"] and "total_assets" not in r["metrics"]
+    assert any(o["fiscal_year"] == 2023 and o["unit"] == "RUB" for o in r["omitted"])
+    assert any("Omitted FY2023" in n for n in r["notes"])
+
+
+def test_comps_never_computes_growth_across_a_change_of_currency(monkeypatch):
+    from datetime import date
+    from eqr import comps
+
+    fin = {"company": "Co", "currency": "USD", "not_found": [], "metrics": {"revenue": [
+        {"fiscal_year": 2025, "period_end": "2025-12-31", "value": 530.0, "unit": "USD", "source": "s:r25"},
+        {"fiscal_year": 2024, "period_end": "2024-12-31", "value": 117.0, "unit": "RUB", "source": "s:r24"}]}}
+    monkeypatch.setattr(comps.edgar, "get_financials", lambda *a, **k: fin)
+    assert "revenue_growth_pct" not in comps._company("X", date(2026, 3, 1))["metrics"]
+    fin["metrics"]["revenue"][1]["unit"] = "USD"                                # same currency: growth is computed
+    assert comps._company("X", date(2026, 3, 1))["metrics"]["revenue_growth_pct"]["value"] == pytest.approx(353.0, abs=0.1)
+
+
+def test_older_traces_with_mixed_currencies_render_one_currency(tmp_path):
+    import json as _json
+    from pypdf import PdfReader
+    from eqr.citations import artifacts_from_trace
+    from eqr.pdf import build_pdf
+
+    tr = _fake_trace()
+    fin = _json.loads(tr["messages"][1]["content"][0]["content"])
+    fin["currency"] = "USD"
+    fin["metrics"]["revenue"].append({"fiscal_year": 2022, "period_end": "2022-12-31", "value": 800_125_000_000.0, "unit": "RUB",
+                                      "concept": "Revenues", "source": "edgar:facts:AAA:Revenues:FY2022:0000000001-22-000001"})
+    tr["messages"][1]["content"][0]["content"] = _json.dumps(fin)
+    a = artifacts_from_trace(tr)
+    assert set(a.financials["revenue"]) == {2023, 2024} and any("Omitted FY2022" in n for n in a.fin_notes)
+    note = ResearchNote(ticker="AAA", company="Alpha Co", summary="s", thesis="t", metrics=[], bull_case=[], bear_case=[], key_risks=[])
+    out = build_pdf(note, tr, tmp_path / "mixed.pdf", filing_info=lambda t, acc: (f"{t} {acc}", None))
+    text = "\n".join(p.extract_text() for p in PdfReader(str(out)).pages)
+    assert "800,125.0" not in text                                              # the ruble figure is not shown as dollars
+    assert "Omitted FY2022" in text and "FY2022" not in text.split("Omitted FY2022")[0].split("Financial summary")[-1]
+
+
+def test_pe_target_requires_profit_from_operations():
+    from eqr.target import get_price_target
+
+    with pytest.raises(ValueError, match="non-operating") as e:                 # NBIS: EPS +0.33 but operating income -611M
+        get_price_target("AAA", ["P"], "pe", SCEN, valuation_fn=_val(eps=0.33, oi=-611.0))
+    assert "ev_sales" in str(e.value)
+    ok = get_price_target("AAA", ["P"], "pe", SCEN, valuation_fn=_val(oi=None))  # operating income unknown: not blocked
+    assert ok["method"] == "pe"
+    r = get_price_target("AAA", ["P"], "ev_sales", EVS,                          # the revenue method still works for that company
+                         valuation_fn=_val(price=50.0, eps=0.33, oi=-611.0, nd=-500.0, shares=100.0, dps=None, rev=1000.0))
+    assert r["method"] == "ev_sales" and r["conviction"] == "Low"

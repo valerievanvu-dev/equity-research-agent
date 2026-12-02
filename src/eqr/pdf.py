@@ -163,7 +163,8 @@ def financial_table(a: Artifacts, refs: Refs, years: int = 5) -> list:
     note = Paragraph("Bold rows are derived in code from the reported figures above. Source: SEC XBRL company facts "
                      "from each fiscal year's annual report; [n] points to the filing."
                      + (f" Figures are in {a.currency} as reported (IFRS, foreign filer) and are not converted here; "
-                        "the valuation tables convert to USD at the ECB spot rate." if foreign else ""), SMALL)
+                        "the valuation tables convert to USD at the ECB spot rate." if foreign else "")
+                     + "".join(" " + safe(n) for n in a.fin_notes), SMALL)
     return [t, Spacer(1, 3), note]
 
 
