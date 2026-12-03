@@ -84,7 +84,7 @@ def _row(ticker: str, today: date, price: dict, shares_fn, comps_fn, fx_fn=fx.ge
     srcs = set(price["sources"]) | {sh["source"]}
     if sh["multi_class"]:
         flags.append("multi_class_shares_summed")
-    if sh.get("basis") != "cover_page":
+    if sh.get("basis") == "weighted_avg_diluted":
         flags.append("shares_from_weighted_avg_diluted")
     flags.extend(c.get("flags", []))
     if c["stale"]:
