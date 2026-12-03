@@ -13,6 +13,7 @@ src/eqr/
   comps.py     peer universes (beauty) + operating comps table computed in code from XBRL
   cli.py       `uv run eqr ELF`
   track.py     `uv run eqr-track ...`: thesis, sector, watchlist, ideas, Buy list (thesis.py, sector.py, monitor.py, ideas.py, recommend.py)
+  tearsheet/   `uv run eqr-tearsheet ...`: cited two-page tear sheets from the Parallel Task API, checked against SEC XBRL
 evals/         cases.jsonl + run.py (parallel, --repeat k)
 scripts/       export_sft.py (traces -> SFT), show_comps.py (comps table, no LLM), check_universe.py, find_concepts.py (debug XBRL tags)
 tests/         offline unit tests (no key, no network)
@@ -95,6 +96,31 @@ uv run eqr-track buys --refresh-prices                                 # the cur
 - **Buy list.** Re-prices each ticker's *latest* rating at today's price with the same fixed rule (target and dividend yield from the note):
   Buy now / low conviction / wait for a dip (with the exact "buy below" price) / refresh the note first / review by hand.
   Only the price is refreshed; if the price is not verified the logged price is used and marked `*`.
+
+## Tear sheets (Parallel Task API)
+
+```bash
+uv run eqr-tearsheet NVDA JPM                                   # tickers; SEC filers get their name looked up
+uv run eqr-tearsheet examples/tearsheet_companies.csv --limit 3 # CSV: company_name, ticker[, website]; non-US: MC.PA, 7974.T
+uv run eqr-tearsheet NVDA --render-only                         # re-render saved research, no Parallel calls
+```
+
+A port of Parallel's [tear sheets recipe](https://github.com/parallel-web/parallel-cookbook/tree/main/python-recipes/parallel-tear-sheets)
+(MIT). Per company, five focused `core` Task runs (profile, financials, market, news, signals) and one `pro` thesis run given their
+facts, about **$0.23** at list prices; the CLI prints the estimate and asks before submitting (`--yes` skips). Every field
+carries Parallel's citations, reasoning and confidence, and a basis page lists them. Growth, margins, FCF, P/E, headlines and
+arithmetic checks are computed in code (`src/eqr/tearsheet/render.py`), not by a model. Output: `reports/tearsheets/pdf/<TICKER>.pdf`,
+a combined `tearsheets.pdf`, raw results in `data/`, and a resumable `state.json` (re-running reuses saved runs, never resubmits).
+
+**Added here: an SEC XBRL cross-check** (`sec_check.py`). For SEC filers, revenue, operating income, net income, operating cash
+flow and diluted EPS from Parallel are compared year by year with the company's XBRL facts (period ends within 10 days, 1%
+tolerance, 2% for EPS). The verdict is printed in the financials header (`SEC XBRL ✓ 5/5 metrics match`) and each mismatch is
+listed on the basis page. EPS that differs from the filing by one consistent split factor counts as a match, since the schema
+asks for split-adjusted EPS (NVIDIA's FY22-23 vs its 2024 10:1 split). The SEC facts are saved next to the research, so
+`--render-only` reproduces the same verdicts offline. Non-US listings and non-USD reporters are skipped with a note.
+
+Needs `PARALLEL_API_KEY` and, for PDFs, Pango (`brew install pango`). Not investment advice; prices and consensus come from public
+quote pages and should be confirmed.
 
 ## Comparing search providers (Parallel vs Exa vs Tavily)
 
