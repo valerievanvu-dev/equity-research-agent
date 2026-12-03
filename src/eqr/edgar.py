@@ -271,7 +271,12 @@ def get_shares_outstanding(ticker: str) -> dict:
                    as_json=True)["facts"].get("dei", {})
     node = facts.get("EntityCommonStockSharesOutstanding")
     if not node:
-        return _shares_from_weighted_average(ticker, cik)
+        # Multi-class issuers tag the count per class (StatementClassOfStockAxis), and companyfacts drops dimensional
+        # facts. Read the cover page of the latest periodic filing instead; fall back to weighted-average shares.
+        try:
+            return _shares_from_cover_page(ticker, cik)
+        except (ValueError, KeyError, httpx.HTTPError):
+            return _shares_from_weighted_average(ticker, cik)
     entries = [e for es in node["units"].values() for e in es]
     latest = max(entries, key=lambda e: (e["end"], e["filed"]))
     same = {e["val"] for e in entries if e["accn"] == latest["accn"] and e["end"] == latest["end"]}
@@ -284,6 +289,52 @@ def get_shares_outstanding(ticker: str) -> dict:
     }
 
 
+_COVER_FORMS = ("10-K", "10-Q", "10-K/A", "10-Q/A", "20-F", "40-F")
+_IX_SHARES = re.compile(r'<ix:nonFraction\b([^>]*\bname="dei:EntityCommonStockSharesOutstanding"[^>]*)>(.*?)</ix:nonFraction>',
+                        re.S | re.I)
+
+
+def _attr(attrs: str, name: str) -> str | None:
+    m = re.search(rf'\b{name}="([^"]*)"', attrs)
+    return m.group(1) if m else None
+
+
+def parse_cover_shares(html: str) -> tuple[float, str | None, int]:
+    """Sum dei:EntityCommonStockSharesOutstanding over the cover page's contexts (one per share class).
+
+    Returns (shares, as_of instant or None, number of classes). Raises ValueError if the filing has no such tag."""
+    by_ctx: dict[str, float] = {}
+    for attrs, body in _IX_SHARES.findall(html):
+        ctx = _attr(attrs, "contextRef")
+        digits = re.sub(r"[^0-9.]", "", re.sub(r"<[^>]+>", "", body))
+        if not ctx or not digits:
+            continue
+        val = float(digits) * 10 ** int(_attr(attrs, "scale") or 0)
+        if _attr(attrs, "sign") == "-":
+            val = -val
+        by_ctx[ctx] = val                     # the same fact can be tagged twice (e.g. a hidden copy): count it once
+    if not by_ctx:
+        raise ValueError("no inline dei:EntityCommonStockSharesOutstanding on the cover page")
+    first = next(iter(by_ctx))
+    m = re.search(rf'<xbrli:context\b[^>]*\bid="{re.escape(first)}".*?<xbrli:instant>([0-9-]+)</xbrli:instant>', html, re.S)
+    return float(sum(by_ctx.values())), (m.group(1) if m else None), len(by_ctx)
+
+
+def _shares_from_cover_page(ticker: str, cik: int) -> dict:
+    recent = _submissions(cik, ttl_s=24 * 3600)["filings"]["recent"]
+    for i, form in enumerate(recent["form"]):   # newest first
+        if form not in _COVER_FORMS:
+            continue
+        acc, doc = recent["accessionNumber"][i], recent["primaryDocument"][i]
+        html = _fetch(f"https://www.sec.gov/Archives/edgar/data/{cik}/{acc.replace('-', '')}/{doc}",
+                      f"raw-{cik}-{acc}.html", as_json=False)
+        shares, as_of, n = parse_cover_shares(html)
+        return {"shares": shares, "as_of": as_of or recent["filingDate"][i], "multi_class": n > 1,
+                "basis": "cover_page_inline",
+                "source": f"edgar:filing:{ticker.upper()}:{acc}:dei:EntityCommonStockSharesOutstanding"}
+    raise ValueError("no periodic filing to read a cover page from")
+
+
 def _shares_from_weighted_average(ticker: str, cik: int) -> dict:
     """Fallback for issuers (often dual-class) with no usable cover-page count: latest annual diluted
     weighted-average shares. Less current than the cover page, so callers must flag it."""
@@ -293,13 +344,12 @@ def _shares_from_weighted_average(ticker: str, cik: int) -> dict:
         (all_facts.get("ifrs-full", {})[c] for c in WEIGHTED_SHARES_IFRS if c in all_facts.get("ifrs-full", {})), None)
     if not node:
         raise ValueError("no cover-page or weighted-average share count in XBRL")
-    best = None
-    for entries in node["units"].values():
-        for fy, e in select_annual(entries, "duration").items():
-            if best is None or (e["end"], e["filed"]) > (best["end"], best["filed"]):
-                best = e
-    if best is None:
-        raise ValueError("no annual weighted-average share count in XBRL")
+    # Most recent period of any length (a quarter is more current than the last fiscal year); at the same period end,
+    # the shortest period (latest start) is the closest to today's count.
+    entries = [e for es in node["units"].values() for e in es if e.get("start") and e.get("form") in _COVER_FORMS]
+    if not entries:
+        raise ValueError("no weighted-average share count in XBRL")
+    best = max(entries, key=lambda e: (e["end"], e["start"], e["filed"]))
     return {"shares": float(best["val"]), "as_of": best["end"], "multi_class": False, "basis": "weighted_avg_diluted",
             "source": f"edgar:facts:{ticker.upper()}:WeightedAverageNumberOfDilutedSharesOutstanding:{best['accn']}"}
 

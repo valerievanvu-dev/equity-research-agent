@@ -1508,6 +1508,62 @@ def test_estimate_quotes_match_markdown_escaped_pages_and_a_stray_source_is_drop
     assert "fwd_outlier_dropped:1" in out["flags"] and "web:https://d.example/4" not in out["sources"]
 
 
+_COVER_HTML = """<html><body>
+<ix:header><ix:resources>
+<xbrli:context id="c-3"><xbrli:entity><xbrli:segment><xbrldi:explicitMember dimension="us-gaap:StatementClassOfStockAxis">us-gaap:CommonClassAMember</xbrldi:explicitMember></xbrli:segment></xbrli:entity><xbrli:period><xbrli:instant>2026-10-31</xbrli:instant></xbrli:period></xbrli:context>
+<xbrli:context id="c-4"><xbrli:entity><xbrli:segment><xbrldi:explicitMember dimension="us-gaap:StatementClassOfStockAxis">us-gaap:CommonClassBMember</xbrldi:explicitMember></xbrli:segment></xbrli:entity><xbrli:period><xbrli:instant>2026-10-31</xbrli:instant></xbrli:period></xbrli:context>
+</ix:resources></ix:header>
+<p><ix:nonFraction unitRef="shares" contextRef="c-3" decimals="INF" name="dei:EntityCommonStockSharesOutstanding" scale="0" id="f-31">419,028,081</ix:nonFraction> Class A</p>
+<p><ix:nonFraction unitRef="shares" contextRef="c-4" name="dei:EntityCommonStockSharesOutstanding" scale="3" id="f-32"><span>106,660</span></ix:nonFraction> Class B (thousands)</p>
+<p><ix:nonFraction contextRef="c-4" name="dei:EntityCommonStockSharesOutstanding" scale="3" id="f-33">106,660</ix:nonFraction> duplicate tag</p>
+</body></html>"""
+
+
+def test_parse_cover_shares_sums_classes_once_with_scale():
+    from eqr import edgar
+
+    shares, as_of, n = edgar.parse_cover_shares(_COVER_HTML)
+    assert shares == 419_028_081 + 106_660_000 and as_of == "2026-10-31" and n == 2
+    with pytest.raises(ValueError):
+        edgar.parse_cover_shares("<html>no tags</html>")
+
+
+def test_multi_class_shares_read_from_latest_filing_cover_page(monkeypatch):
+    from eqr import edgar
+
+    subs = {"filings": {"recent": {"form": ["8-K", "10-Q", "10-K"], "accessionNumber": ["a-1", "a-2", "a-3"],
+                                   "primaryDocument": ["x.htm", "q.htm", "k.htm"],
+                                   "filingDate": ["2026-11-20", "2026-11-10", "2026-02-27"]}}}
+    fetched = []
+
+    def fake_fetch(url, name, *, as_json, ttl_s=None):
+        fetched.append(url)
+        if name.startswith("facts-"):
+            return {"facts": {"dei": {}, "us-gaap": {}}}        # companyfacts drops the per-class cover facts
+        if name.startswith("subs-"):
+            return subs
+        return _COVER_HTML
+
+    monkeypatch.setattr(edgar, "lookup", lambda t: (42, "Dual Class Co"))
+    monkeypatch.setattr(edgar, "_fetch", fake_fetch)
+    sh = edgar.get_shares_outstanding("DUAL")
+    assert sh["basis"] == "cover_page_inline" and sh["multi_class"] and sh["as_of"] == "2026-10-31"
+    assert sh["shares"] == 525_688_081 and sh["source"].startswith("edgar:filing:DUAL:a-2:")
+    assert fetched[-1].endswith("/a2/q.htm")                       # the 10-Q, not the newer 8-K
+
+
+def test_weighted_average_fallback_uses_latest_quarter(monkeypatch):
+    from eqr import edgar
+
+    wad = [
+        {"start": "2025-01-01", "end": "2025-12-31", "val": 436, "form": "10-K", "fp": "FY", "fy": 2025, "filed": "2026-02-27", "accn": "k"},
+        {"start": "2026-01-01", "end": "2026-09-30", "val": 546, "form": "10-Q", "fp": "Q3", "fy": 2026, "filed": "2026-11-10", "accn": "q"},
+        {"start": "2026-07-01", "end": "2026-09-30", "val": 559, "form": "10-Q", "fp": "Q3", "fy": 2026, "filed": "2026-11-10", "accn": "q"},
+    ]
+    facts = {"facts": {"us-gaap": {"WeightedAverageNumberOfDilutedSharesOutstanding": {"units": {"shares": wad}}}}}
+    monkeypatch.setattr(edgar, "_fetch", lambda *a, **k: facts)
+    sh = edgar._shares_from_weighted_average("X", 1)
+    assert sh["shares"] == 559.0 and sh["as_of"] == "2026-09-30" and sh["basis"] == "weighted_avg_diluted"
 # ------------------------------------------------------------------ forward-revenue rating method (ev_sales_fwd)
 def test_target_year_is_the_fiscal_year_nearest_the_horizon():
     from datetime import date
@@ -1669,6 +1725,7 @@ def test_a_lagging_weighted_average_share_count_is_replaced_by_a_verified_market
     assert not fixed["withheld"] and fixed["shares"] == pytest.approx(115.0) and fixed["fundamentals"]["shares"] == pytest.approx(115.0)
     assert fixed["metrics"]["market_cap"]["value"] == 1150.0 and any(f.startswith("shares_from_verified_market_cap:100->115") for f in fixed["flags"])
     assert run("cover_page", 1150.0)["withheld"]             # a real cover-page count is authoritative: a mismatch is an error
+    assert run("cover_page_inline", 1150.0)["withheld"]      # same for a per-class count read from the filing's cover page
     assert run("weighted_avg_diluted", 2000.0)["withheld"]   # 100% off is not lag; something else is wrong (price, ratio)
     assert run("weighted_avg_diluted", 1150.0, ccy="EUR")["withheld"]   # ADR ratios are never guessed
     from eqr.target import LOW_CONVICTION_ROW_PREFIXES
