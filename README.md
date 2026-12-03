@@ -34,9 +34,22 @@ grader fails any note that differs from the computed result. Three methods, pick
 
 | Method | Use when | Growth is on |
 |---|---|---|
-| `pe` | EPS is positive | EPS |
+| `pe` | EPS **and** operating income are positive | EPS |
 | `ev_ebit` | EBIT is positive | EBIT |
 | `ev_sales` | loss-making or pre-profit | revenue |
+| `ev_sales_fwd` | loss-making or fast-growing, with a verified analyst consensus (USD filers) | revenue **vs consensus** (+/-50%) |
+
+`ev_sales_fwd` (preferred for fast growers) prices off the **verified analyst consensus revenue for the fiscal year nearest
+the 12-month horizon** (FY2 for a December year-end seen in December: FY1 is almost over), found by `estimates.py` under the
+same guards as prices (verbatim quote, right fiscal year, sources within 10%). The model does **not** extrapolate growth: its
+scenarios are only how far revenue lands from that consensus (+/-50%) and a target EV/Sales on it, anchored to the company's
+own current forward multiple. It cannot rate a company with no verified consensus (the agent falls back to `ev_sales`).
+Time between now and the target year is not modelled, and consensus pages can be stale or wrong, so conviction stays Low for
+loss-makers and drops further for a single-source consensus.
+
+If a company's share count is only a weighted-average fallback (no cover-page count) and a quote-verified market cap lies
+within 30% of price x shares, the share count is inferred from that market cap and flagged `shares_from_verified_market_cap`
+(a fast issuer's weighted average lags). A real cover-page count is never overridden.
 
 `ev_sales` ignores cash burn, funding needs and dilution, so it is **always flagged low conviction**. Conviction also drops
 on unanchored multiples, few peers, wide scenario dispersion, an uncertain price, or other data flags. Prices come from
@@ -165,6 +178,9 @@ Companies like Unilever (UL) file a 20-F with IFRS figures in their own currency
 - **ADR ratio guard:** the share count is for ordinary shares while the US price is per ADS. A foreign row is only
   valued if a quote-verified **market cap** (a dedicated lookup) agrees with price x shares within 10%; otherwise it
   is withheld (`adr_ratio_unverified` or `market_cap_mismatch`).
+- **Change of reporting currency:** a company can switch currency (Nebius, ex-Yandex, filed FY2021-23 in rubles and
+  FY2024-25 in dollars). Only the years in the latest currency are kept, the omitted years are named in a note, and growth
+  is never computed across the switch. Mixing them gave "revenue growth -100%" and an $800-billion FY2023.
 - **Limits:** net debt for IFRS filers uses non-current bonds only (no other borrowings or leases); the 20-F text has
   no 10-K item sections, so named-section reads fail and the agent pages the full document; only currencies in the
   ECB set can be converted (otherwise `fx_unavailable` and the row is withheld).

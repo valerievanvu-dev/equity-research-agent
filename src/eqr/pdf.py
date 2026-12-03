@@ -163,7 +163,8 @@ def financial_table(a: Artifacts, refs: Refs, years: int = 5) -> list:
     note = Paragraph("Bold rows are derived in code from the reported figures above. Source: SEC XBRL company facts "
                      "from each fiscal year's annual report; [n] points to the filing."
                      + (f" Figures are in {a.currency} as reported (IFRS, foreign filer) and are not converted here; "
-                        "the valuation tables convert to USD at the ECB spot rate." if foreign else ""), SMALL)
+                        "the valuation tables convert to USD at the ECB spot rate." if foreign else "")
+                     + "".join(" " + safe(n) for n in a.fin_notes), SMALL)
     return [t, Spacer(1, 3), note]
 
 
@@ -223,7 +224,7 @@ def valuation_table(a: Artifacts, refs: Refs, subject: str) -> list:
                       "pages (see references) and are verified in code, but treat flagged rows with caution.", SMALL)]
 
 
-METHOD_LABEL = {"pe": "P/E", "ev_ebit": "EV/EBIT", "ev_sales": "EV/SALES"}
+METHOD_LABEL = {"pe": "P/E", "ev_ebit": "EV/EBIT", "ev_sales": "EV/SALES", "ev_sales_fwd": "EV/SALES FWD"}
 RATING_COLORS = {"Buy": colors.HexColor("#1B7F3B"), "Hold": colors.HexColor("#B7791F"), "Sell": colors.HexColor("#B42318")}
 
 
@@ -264,8 +265,10 @@ def target_section(a: Artifacts, note: ResearchNote, refs: Refs) -> list:
         return []
     out: list = [Paragraph("Price target and rating derivation", H2),
                  Paragraph(f"<b>Rating rule (fixed in code):</b> {safe(rec.get('rating_rule', 'see methodology'))}", BASE)]
-    unit = {"pe": "EPS growth", "ev_ebit": "EBIT growth", "ev_sales": "Revenue growth"}.get(rec["method"], "Growth")
-    mult = {"pe": "Target P/E", "ev_ebit": "Target EV/EBIT", "ev_sales": "Target EV/Sales"}.get(rec["method"], "Target multiple")
+    unit = {"pe": "EPS growth", "ev_ebit": "EBIT growth", "ev_sales": "Revenue growth",
+                                                                    "ev_sales_fwd": "Revenue vs consensus"}.get(rec["method"], "Growth")
+    mult = {"pe": "Target P/E", "ev_ebit": "Target EV/EBIT", "ev_sales": "Target EV/Sales",
+                                                                    "ev_sales_fwd": "Target fwd EV/Sales"}.get(rec["method"], "Target multiple")
     rows = [[safe(s["name"]).title(), f"{s['weight'] * 100:.0f}%", f"{s['growth_pct']:+.1f}%", f"{s['multiple']:.1f}x",
              f"${s['price']:,.2f}", f"{(s['price'] / rec['current_price'] - 1) * 100:+.1f}%"] for s in rec["scenarios"]]
     rows.append(["Probability-weighted target", "100%", "", "", f"${rec['price_target']:,.2f}",
@@ -278,6 +281,15 @@ def target_section(a: Artifacts, note: ResearchNote, refs: Refs) -> list:
         out.append(Paragraph(f"Anchors: current {safe(rec['method'])} multiple {fx(cur)}; peer median {fx(med)} "
                              f"(n={anchors.get('peers_in_median', 0)}). Dividend yield uses the last declared dividend "
                              f"per share.", SMALL))
+    cons = rec.get("consensus")
+    if cons:
+        vals = cons.get("values") or []
+        spread = f" ({len(vals)} source values, {min(vals) / 1e9:,.2f}B to {max(vals) / 1e9:,.2f}B)" if vals else ""
+        out.append(Paragraph(f"<b>Target-year consensus revenue:</b> ${cons['revenue_usd'] / 1e9:,.2f}B for the fiscal year ending "
+                             f"{safe(cons['period_end'])}{safe(spread)} " + marker(refs.cite(cons.get("sources", []))) +
+                             ". The scenario column above is each case's deviation from this figure, so the agent cannot "
+                             "assume a growth rate of its own. Verified quotes from web pages; flags: "
+                             + safe(", ".join(cons.get("flags") or []) or "none") + ".", SMALL))
     out.append(Paragraph("Scenario assumptions (the model's judgement, with its evidence)", H2))
     for s in rec["scenarios"]:
         out.append(Paragraph(f"<b>{safe(s['name']).title()}:</b> {rich(s.get('rationale', ''), refs)}", BULLET, bulletText="-"))

@@ -18,6 +18,7 @@ from datetime import date
 from . import comps, edgar, estimates, fx, prices
 
 MCAP_TOL = 0.10
+FALLBACK_SHARES_TOL = 0.30  # a weighted-average share count may lag the real one by this much before we stop trusting the row
 NOTES = [
     "Multiples use the latest fiscal year (not LTM); companies with older year-ends are less current.",
     "EV = market cap + net_debt_proxy (long-term debt - cash); excludes current debt, leases and minorities.",
@@ -119,10 +120,20 @@ def _row(ticker: str, today: date, price: dict, shares_fn, comps_fn, fx_fn=fx.ge
             flags.append("market_cap_sources_disagree")
     elif vals:
         closest = min(vals, key=lambda v: abs(v / mcap - 1))
-        flags.append(f"market_cap_mismatch:implied={mcap:,.0f},verified={closest:,.0f}")
-        row["withheld"] = True
-        row["sources"] = sorted(srcs)
-        return row
+        if ccy == "USD" and sh.get("basis") == "weighted_avg_diluted" and abs(closest / mcap - 1) <= FALLBACK_SHARES_TOL:
+            # The share count is only a weighted-average FALLBACK, which lags a company that is issuing shares (NBIS,
+            # CoreWeave). A quote-verified market cap within 30% is better evidence of today's count: adopt the implied
+            # count and say so. A real cover-page count is authoritative, so a mismatch there is still an error.
+            new_shares = closest / price["price"]
+            flags.append(f"shares_from_verified_market_cap:{sh['shares']:,.0f}->{new_shares:,.0f}")
+            sh = {**sh, "shares": new_shares}
+            row["shares"] = new_shares
+            mcap = closest
+        else:
+            flags.append(f"market_cap_mismatch:implied={mcap:,.0f},verified={closest:,.0f}")
+            row["withheld"] = True
+            row["sources"] = sorted(srcs)
+            return row
     elif ccy != "USD":  # no verified market cap: the ADR-to-share ratio cannot be confirmed
         flags.append("adr_ratio_unverified")
         row["withheld"] = True

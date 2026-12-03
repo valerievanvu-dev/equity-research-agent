@@ -86,7 +86,7 @@ def _company(ticker: str, today: date) -> dict:
     if len(revs) > 1:
         prev = revs[1]
         days = (date.fromisoformat(cur["period_end"]) - date.fromisoformat(prev["period_end"])).days
-        if 340 <= days <= 380:  # skip growth if a year is missing: it would be multi-year growth
+        if 340 <= days <= 380 and cur["unit"] == prev["unit"]:  # skip if a year is missing (multi-year growth) or the currency changed
             put("revenue_growth_pct", _pct(cur["value"] - prev["value"], prev["value"]), "percent", [cur, prev])
     for name, num in (("gross_margin_pct", "gross_profit"), ("operating_margin_pct", "operating_income"),
                       ("net_margin_pct", "net_income")):

@@ -16,6 +16,7 @@ Nothing here fabricates a number: when there is no verified estimate the caller 
 """
 from __future__ import annotations
 
+import calendar
 import json
 import re
 import statistics as st
@@ -49,13 +50,37 @@ def _clean(s: str) -> str:
     return _norm(re.sub(r"\\([.\-_*|$()\[\]#+!~])", r"\1", s))
 
 
-def expected_period_end(period_end: str) -> date:
-    """The fiscal year-end of FY1: one year after the last reported fiscal year-end."""
+def expected_period_end(period_end: str, years_ahead: int = 1) -> date:
+    """The fiscal year-end `years_ahead` years after the last reported fiscal year-end (1 = FY1, 2 = FY2, ...)."""
     d = date.fromisoformat(period_end)
     try:
-        return d.replace(year=d.year + 1)
+        return d.replace(year=d.year + years_ahead)
     except ValueError:  # Feb 29
-        return d.replace(year=d.year + 1, day=28)
+        return d.replace(year=d.year + years_ahead, day=28)
+
+
+def _add_months(d: date, months: int) -> date:
+    y, m = divmod(d.year * 12 + d.month - 1 + months, 12)
+    return date(y, m + 1, min(d.day, calendar.monthrange(y, m + 1)[1]))
+
+
+def target_year_offset(period_end: str, today: date, horizon_months: int = 12, max_offset: int = 3) -> int:
+    """Which unreported fiscal year (1 = FY1, 2 = FY2, ...) ends closest to today + horizon.
+
+    A 12-month price target should rest on the revenue the market will be looking at then, not on a year that is
+    almost over. For a December year-end seen in December, FY1 ends in a month (nearly history), so FY2 is the target year.
+    A year whose end is already past is never chosen. Ties go to the nearer year.
+    """
+    horizon = _add_months(today, horizon_months)
+    best: tuple[int, int] | None = None
+    for k in range(1, max_offset + 1):
+        end = expected_period_end(period_end, k)
+        if end < today:
+            continue
+        gap = abs((end.year - horizon.year) * 12 + (end.month - horizon.month))
+        if best is None or gap < best[0]:
+            best = (gap, k)
+    return best[1] if best else 1
 
 
 def _month_gap(y1: int, m1: int, y2: int, m2: int) -> int:
@@ -84,9 +109,9 @@ def estimate_verified(cand: dict, corpus: str, urls: set[str]) -> bool:
     return any(abs(n / value - 1) <= QUOTE_TOL for n in _numbers_in(quote))
 
 
-def _get_revenue_estimate_impl(ticker: str, company: str, period_end: str, today: date, *, search=web.web_search,
-                               extract=complete_json) -> dict:
-    expected = expected_period_end(period_end)
+def _get_revenue_estimate_impl(ticker: str, company: str, period_end: str, today: date, *, years_ahead: int = 1,
+                               search=web.web_search, extract=complete_json) -> dict:
+    expected = expected_period_end(period_end, years_ahead)
     out: dict = {"ticker": ticker.upper(), "period_end": expected.isoformat(), "revenue_usd": None, "values": [],
                  "sources": [], "flags": [], "usable": False}
     if expected < today:  # FY1 already ended: its number is about to be (or already is) an actual, not an estimate
@@ -144,10 +169,20 @@ def _get_revenue_estimate_impl(ticker: str, company: str, period_end: str, today
     return out
 
 
-def get_revenue_estimate(ticker: str, company: str, period_end: str, today: date | None = None, *,
+def get_revenue_estimate(ticker: str, company: str, period_end: str, today: date | None = None, *, years_ahead: int = 1,
                          search=web.web_search, extract=complete_json) -> dict:
-    """Consensus revenue (USD) for the fiscal year after the one ending `period_end`, or usable=False with flags."""
+    """Consensus revenue (USD) for the fiscal year `years_ahead` after the one ending `period_end`, or usable=False + flags."""
     today = today or date.today()
     live = search is web.web_search and extract is complete_json  # injected fakes (tests) are never memoized
-    return _memoized(f"rev-{expected_period_end(period_end).isoformat()}", ticker, today,
-                     lambda: _get_revenue_estimate_impl(ticker, company, period_end, today, search=search, extract=extract), live)
+    return _memoized(f"rev-{expected_period_end(period_end, years_ahead).isoformat()}", ticker, today,
+                     lambda: _get_revenue_estimate_impl(ticker, company, period_end, today, years_ahead=years_ahead,
+                                                        search=search, extract=extract), live)
+
+
+def get_target_year_estimate(ticker: str, company: str, period_end: str, today: date | None = None,
+                             horizon_months: int = 12, *, search=web.web_search, extract=complete_json) -> dict:
+    """Consensus revenue for the fiscal year ending nearest today + horizon (see target_year_offset), with `years_ahead`."""
+    today = today or date.today()
+    k = target_year_offset(period_end, today, horizon_months)
+    return {**get_revenue_estimate(ticker, company, period_end, today, years_ahead=k, search=search, extract=extract),
+            "years_ahead": k}
