@@ -15,6 +15,8 @@ from pathlib import Path
 
 import httpx
 
+from . import clock
+
 CACHE_DIR = Path(os.environ.get("EQR_CACHE", ".cache/edgar"))
 MIN_INTERVAL = 0.15  # SEC allows 10 req/s; stay well under
 _last_call = 0.0
@@ -118,6 +120,8 @@ def select_annual(entries: list[dict], kind: str) -> dict[int, dict]:
     """
     best: dict[int, dict] = {}
     for e in entries:
+        if not clock.visible_filing(e.get("filed")):  # backtest: a fact filed on/after the as-of date did not exist yet
+            continue
         if e.get("form") not in ANNUAL_FORMS or e.get("fp") != "FY" or e.get("fy") is None:
             continue
         if kind == "duration":
@@ -270,14 +274,14 @@ def get_shares_outstanding(ticker: str) -> dict:
     facts = _fetch(f"https://data.sec.gov/api/xbrl/companyfacts/CIK{_cik10(cik)}.json", f"facts-{cik}.json",
                    as_json=True)["facts"].get("dei", {})
     node = facts.get("EntityCommonStockSharesOutstanding")
-    if not node:
+    entries = [e for es in (node or {}).get("units", {}).values() for e in es if clock.visible_filing(e.get("filed"))]
+    if not entries:
         # Multi-class issuers tag the count per class (StatementClassOfStockAxis), and companyfacts drops dimensional
         # facts. Read the cover page of the latest periodic filing instead; fall back to weighted-average shares.
         try:
             return _shares_from_cover_page(ticker, cik)
         except (ValueError, KeyError, httpx.HTTPError):
             return _shares_from_weighted_average(ticker, cik)
-    entries = [e for es in node["units"].values() for e in es]
     latest = max(entries, key=lambda e: (e["end"], e["filed"]))
     same = {e["val"] for e in entries if e["accn"] == latest["accn"] and e["end"] == latest["end"]}
     return {
@@ -321,7 +325,7 @@ def parse_cover_shares(html: str) -> tuple[float, str | None, int]:
 
 
 def _shares_from_cover_page(ticker: str, cik: int) -> dict:
-    recent = _submissions(cik, ttl_s=24 * 3600)["filings"]["recent"]
+    recent = _recent(cik, ttl_s=24 * 3600)
     for i, form in enumerate(recent["form"]):   # newest first
         if form not in _COVER_FORMS:
             continue
@@ -346,7 +350,8 @@ def _shares_from_weighted_average(ticker: str, cik: int) -> dict:
         raise ValueError("no cover-page or weighted-average share count in XBRL")
     # Most recent period of any length (a quarter is more current than the last fiscal year); at the same period end,
     # the shortest period (latest start) is the closest to today's count.
-    entries = [e for es in node["units"].values() for e in es if e.get("start") and e.get("form") in _COVER_FORMS]
+    entries = [e for es in node["units"].values() for e in es if e.get("start") and e.get("form") in _COVER_FORMS
+               and clock.visible_filing(e.get("filed"))]
     if not entries:
         raise ValueError("no weighted-average share count in XBRL")
     best = max(entries, key=lambda e: (e["end"], e["start"], e["filed"]))
@@ -359,10 +364,19 @@ def _submissions(cik: int, ttl_s: float | None = None) -> dict:
     return _fetch(f"https://data.sec.gov/submissions/CIK{_cik10(cik)}.json", f"subs-{cik}.json", as_json=True, ttl_s=ttl_s)
 
 
+def _recent(cik: int, ttl_s: float | None = None) -> dict:
+    """The recent-filings index, as parallel lists, limited in a backtest to filings made before the as-of date."""
+    recent = _submissions(cik, ttl_s)["filings"]["recent"]
+    if clock.as_of() is None:
+        return recent
+    keep = [i for i, d in enumerate(recent["filingDate"]) if clock.visible_filing(d)]
+    return {k: [v[i] for i in keep] for k, v in recent.items() if isinstance(v, list)}
+
+
 def list_filings(ticker: str, form: str = "10-K", limit: int = 5, fresh_s: float | None = None) -> dict:
     """fresh_s: re-fetch the filing index if the cached copy is older than this many seconds (the monitor uses it)."""
     cik, name = lookup(ticker)
-    recent = _submissions(cik, fresh_s)["filings"]["recent"]
+    recent = _recent(cik, fresh_s)
     rows = []
     for i, f in enumerate(recent["form"]):
         if f == form:
@@ -462,7 +476,7 @@ def read_filing_section(
         raise ValueError(f"section must be one of {SECTIONS}")
     max_chars = min(max_chars, 20000)
     cik, _ = lookup(ticker)
-    recent = _submissions(cik)["filings"]["recent"]
+    recent = _recent(cik)
     if accession not in recent["accessionNumber"]:
         raise ValueError(f"Accession {accession} not found in recent filings for {ticker}; use list_filings")
     doc = recent["primaryDocument"][recent["accessionNumber"].index(accession)]

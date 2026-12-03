@@ -13,7 +13,7 @@ from __future__ import annotations
 import statistics as st
 from datetime import date
 
-from . import edgar
+from . import clock, edgar
 
 UNIVERSES: dict[str, list[dict]] = {
     "beauty": [
@@ -123,7 +123,7 @@ def _company(ticker: str, today: date) -> dict:
 
 
 def get_comps(tickers: list[str], today: date | None = None) -> dict:
-    today = today or date.today()
+    today = today or clock.today()
     rows, errors = [], {}
     for t in tickers:
         try:

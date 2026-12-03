@@ -20,7 +20,7 @@ from __future__ import annotations
 
 from datetime import date
 
-from . import estimates, valuation
+from . import clock, estimates, valuation
 
 BUY_AT, SELL_AT = 15.0, -10.0  # expected 12-month total return thresholds, in percent
 WEIGHTS = {"bear": 0.25, "base": 0.50, "bull": 0.25}
@@ -93,7 +93,7 @@ def _weights(scenarios: dict) -> dict[str, float]:
 def get_price_target(ticker: str, peer_tickers: list[str], method: str, scenarios: dict, horizon_months: int = 12,
                      today: date | None = None, *, valuation_fn=valuation.get_valuation,
                      estimate_fn=estimates.get_target_year_estimate) -> dict:
-    today = today or date.today()
+    today = today or clock.today()
     ticker = ticker.upper()
     if method not in MULTIPLE_BOUNDS:
         raise ValueError(f"method must be one of {sorted(MULTIPLE_BOUNDS)}")

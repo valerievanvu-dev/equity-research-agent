@@ -16,6 +16,8 @@ from pathlib import Path
 
 import httpx
 
+from . import clock
+
 URL = "https://api.parallel.ai/v1/search"
 CACHE_DIR = Path(os.environ.get("EQR_CACHE", ".cache/edgar")).parent / "web"
 MODES = ["fast", "advanced"]
@@ -48,6 +50,11 @@ def web_search(
 ) -> dict:
     if mode not in MODES:
         raise ValueError(f"mode must be one of {MODES}")
+    if clock.as_of() is not None:  # backtest: answer from pages stored before the as-of date, never the live web
+        from . import pit
+
+        return pit.search(objective=objective, search_queries=search_queries, mode=mode, max_results=max_results,
+                          max_chars_total=max_chars_total, after_date=after_date, include_domains=include_domains)
     if not search_queries:
         raise ValueError("provide at least one search query (3-6 keywords each)")
 
