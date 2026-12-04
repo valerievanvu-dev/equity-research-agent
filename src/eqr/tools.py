@@ -45,8 +45,8 @@ TOOLS: list[dict] = [
     {
         "name": "read_filing_section",
         "description": (
-            "Read one section of a 10-K as text, paged. If has_more is true, call again with a larger offset. "
-            "Sections: business, risk_factors, mdna, financial_statements, full."
+            "Read one section of a 10-K or 10-Q as text, paged. If has_more is true, call again with a larger offset. "
+            "Sections: business, risk_factors, mdna, financial_statements, full (10-Q: mdna and risk_factors only)."
         ),
         "input_schema": {
             "type": "object",

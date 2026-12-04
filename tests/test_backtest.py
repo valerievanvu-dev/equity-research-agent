@@ -231,6 +231,7 @@ def test_run_one_freezes_the_clock_and_logs_the_rating():
     assert seen["as_of"] == D and seen["provider"] == "exa" and "Today is 2026-06-01" in seen["task"]
     assert seen["trace_dir"] == "runs/backtest" and seen["meta"]["as_of"] == "2026-06-01"
     assert row["rating"] == "Buy" and row["ticker"] == "ELF" and backtest.load()[0]["run_id"] == "r1"
+    assert row["variant"] == backtest.prompt_variant() and len(row["variant"]) == 8
     assert backtest.unusable_reason(row) is None
 
 
@@ -289,6 +290,8 @@ def test_target_on_the_wrong_side_of_the_price_is_not_scored():
 def test_latest_run_wins_for_the_same_ticker_and_date():
     a = {"ticker": "A", "as_of": "2026-01-05", "provider": "p", "model": "m", "run_id": 1}
     assert backtest.latest_rows([a, {**a, "run_id": 2}]) == [{**a, "run_id": 2}]
+    b = {**a, "variant": "abcd1234", "run_id": 3}  # a different prompt is a different experiment: kept apart
+    assert len(backtest.latest_rows([a, b])) == 2
 
 
 def test_spearman_and_add_months():

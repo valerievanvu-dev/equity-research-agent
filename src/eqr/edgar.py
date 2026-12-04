@@ -447,26 +447,36 @@ SECTION_END = {
     "financial_statements": r"^\s*item\s*9\b",
 }
 SECTIONS = ["business", "risk_factors", "mdna", "financial_statements", "full"]
+# A 10-Q numbers its items differently: MD&A is Part I Item 2 (ends at Item 3), and risk-factor updates are Part II
+# Item 1A (ends at Item 2). Tried only when the 10-K pattern finds nothing, so 10-K reads are unchanged.
+SECTION_ALT = {
+    "mdna": (rf"^\s*item\s*2{_SEP}management", r"^\s*item\s*3\b"),
+    "risk_factors": (SECTION_START["risk_factors"], r"^\s*item\s*2\b"),
+}
 
 
 def extract_section(text: str, section: str) -> str | None:
-    """Heuristic 10-K section splitter.
+    """Heuristic 10-K / 10-Q section splitter.
 
     The table of contents and cross-references also match the heading regex, so
     we take the longest span that has a proper end marker.
     """
     if section == "full":
         return text
-    start, end = re.compile(SECTION_START[section], re.I | re.M), re.compile(SECTION_END[section], re.I | re.M)
-    best = ""
-    for m in start.finditer(text):
-        e = end.search(text, m.end())
-        if not e:
-            continue
-        chunk = text[m.start() : e.start()]
-        if len(chunk) > len(best):
-            best = chunk
-    return best or None
+    patterns = [(SECTION_START[section], SECTION_END[section])] + ([SECTION_ALT[section]] if section in SECTION_ALT else [])
+    for start_re, end_re in patterns:
+        start, end = re.compile(start_re, re.I | re.M), re.compile(end_re, re.I | re.M)
+        best = ""
+        for m in start.finditer(text):
+            e = end.search(text, m.end())
+            if not e:
+                continue
+            chunk = text[m.start() : e.start()]
+            if len(chunk) > len(best):
+                best = chunk
+        if best:
+            return best
+    return None
 
 
 def read_filing_section(
