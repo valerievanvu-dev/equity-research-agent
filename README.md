@@ -14,6 +14,7 @@ src/eqr/
   cli.py       `uv run eqr ELF`
   track.py     `uv run eqr-track ...`: thesis, sector, watchlist, ideas, Buy list (thesis.py, sector.py, monitor.py, ideas.py, recommend.py)
   tearsheet/   `uv run eqr-tearsheet ...`: cited two-page tear sheets from the Parallel Task API, checked against SEC XBRL
+  backtest.py  `uv run eqr-backtest ...`: replay the agent at past dates (clock.py, pit.py, pricehistory.py) and score its ratings
 evals/         cases.jsonl + run.py (parallel, --repeat k)
 scripts/       export_sft.py (traces -> SFT), show_comps.py (comps table, no LLM), check_universe.py, find_concepts.py (debug XBRL tags)
 tests/         offline unit tests (no key, no network)
@@ -76,8 +77,8 @@ separately. A Buy whose note differs from the computed rating is an integrity fa
 +/-100% is listed as *implausible, review by hand* instead of as a Buy.
 
 Caveats: screening many names and keeping the Buys partly selects for the model's optimism and for noise, and nothing
-has tested whether these ratings predict returns. Every rating is appended to `data/ratings_history.jsonl` (git-ignored)
-so a later backtest can check what past Buys did. Research leads, not advice.
+has tested whether these ratings predict returns. Every rating is appended to `data/ratings_history.jsonl` (git-ignored);
+`eqr-backtest` (below) replays the agent at past dates to start testing that. Research leads, not advice.
 
 ## Tracking: thesis, sectors, watchlist, ideas, Buy list
 
@@ -134,6 +135,43 @@ asks for split-adjusted EPS (NVIDIA's FY22-23 vs its 2024 10:1 split). The SEC f
 
 Needs `PARALLEL_API_KEY` and, for PDFs, Pango (`brew install pango`). Not investment advice; prices and consensus come from public
 quote pages and should be confirmed.
+
+## Backtesting (point-in-time search)
+
+```bash
+uv run eqr-backtest budget                                          # point-in-time requests used / allowed
+uv run eqr-backtest run ELF ULTA --dates 2026-06-01 2026-08-03      # rate each ticker as of each date (Perplexity)
+uv run eqr-backtest score --horizon-months 3 --model-cutoff 2026-01-31
+uv run eqr-backtest leakcheck ELF --dates 2026-08-03 --providers perplexity exa
+```
+
+`run` replays the full agent as of a date D: every web search goes to a **point-in-time** index (pages stored before
+D), SEC data is limited to filings made before D, the price is the last close before D from the daily price history
+(splits after D undone, so it matches the share count of the time), and FX is the ECB rate of the day before. All of
+it hangs off one clock (`src/eqr/clock.py`); live runs are unchanged. Ratings go to `data/backtest/ratings.jsonl` and
+traces to `runs/backtest/`, never to the live ratings history.
+
+**Providers** (`--provider`): Perplexity Time Machine (default, self-serve, up to 365 days back), Exa Snapshot (5 months
+on pay-as-you-go) and Parallel Lookback (about 3 years; needs access from Parallel sales). Keys: `PERPLEXITY_API_KEY`,
+`EXA_API_KEY`, `PARALLEL_API_KEY`.
+
+**Budget.** On standard plans Perplexity allows **50 Time Machine requests in total** and Exa **100 Snapshot requests**,
+however much credit the account has. Every request is counted in `data/backtest/pit_budget.json` before it is sent, and at
+the cap a search fails instead of spending (`EQR_PIT_BUDGET_<PROVIDER>` raises it, if your plan allows). Responses are cached
+forever, so re-running costs nothing. One agent run uses about 6-12 requests, so the default budgets are enough for a
+**pilot of about 5 ticker-dates**, not a statistical test. To save requests, a backtest run skips the market-cap
+cross-check and looks up consensus estimates for the subject company only (`EQR_BT_PEER_ESTIMATES=1` restores peers).
+A run that hit the budget or a search error is marked and left out of the score.
+
+`score` measures total return (dividends reinvested) from the last close before D to D + horizon, against SPY, per rating:
+mean and excess return, how often a Buy beat / a Sell lagged the benchmark, how often the target was reached, and the rank
+correlation of expected vs realised return. `leakcheck` sends the same news queries through two providers as of each
+date and lists results dated after the cutoff (should be none) and text mentioning later dates (review by hand: often a
+legitimate forward-looking statement). It is the cheap way to use Exa: one request per ticker-date.
+
+What it cannot fix, so read results with these in mind: the **model's own memory** (a model trained after D may know
+what happened: pass `--model-cutoff` and only trust dates after it), **survivorship** (today's tickers only), providers
+rank results with today's signals (Exa, Parallel), and prices come from Yahoo's unofficial chart API. Not investment advice.
 
 ## Comparing search providers (Parallel vs Exa vs Tavily)
 

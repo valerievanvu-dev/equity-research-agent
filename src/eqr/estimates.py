@@ -22,7 +22,7 @@ import re
 import statistics as st
 from datetime import date
 
-from . import web
+from . import clock, web
 from .llm import complete_json
 from .prices import EXTRACT_MODEL, FIN_DOMAINS, _memoized, _norm, _numbers_in
 
@@ -172,7 +172,7 @@ def _get_revenue_estimate_impl(ticker: str, company: str, period_end: str, today
 def get_revenue_estimate(ticker: str, company: str, period_end: str, today: date | None = None, *, years_ahead: int = 1,
                          search=web.web_search, extract=complete_json) -> dict:
     """Consensus revenue (USD) for the fiscal year `years_ahead` after the one ending `period_end`, or usable=False + flags."""
-    today = today or date.today()
+    today = today or clock.today()
     live = search is web.web_search and extract is complete_json  # injected fakes (tests) are never memoized
     return _memoized(f"rev-{expected_period_end(period_end, years_ahead).isoformat()}", ticker, today,
                      lambda: _get_revenue_estimate_impl(ticker, company, period_end, today, years_ahead=years_ahead,
@@ -182,7 +182,7 @@ def get_revenue_estimate(ticker: str, company: str, period_end: str, today: date
 def get_target_year_estimate(ticker: str, company: str, period_end: str, today: date | None = None,
                              horizon_months: int = 12, *, search=web.web_search, extract=complete_json) -> dict:
     """Consensus revenue for the fiscal year ending nearest today + horizon (see target_year_offset), with `years_ahead`."""
-    today = today or date.today()
+    today = today or clock.today()
     k = target_year_offset(period_end, today, horizon_months)
     return {**get_revenue_estimate(ticker, company, period_end, today, years_ahead=k, search=search, extract=extract),
             "years_ahead": k}

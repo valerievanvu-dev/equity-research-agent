@@ -18,6 +18,8 @@ from pathlib import Path
 
 import httpx
 
+from . import clock
+
 BASE_URL = "https://api.frankfurter.dev/v1"
 CACHE_DIR = Path(os.environ.get("EQR_CACHE", ".cache/edgar")).parent / "fx"
 LATEST_TTL_S = 3600  # "latest" is re-fetched hourly; a specific past date never changes
@@ -30,8 +32,9 @@ def rate_url(base: str, quote: str, when: str) -> str:
 def get_rate(base: str, quote: str = "USD", on: date | None = None, *, get=httpx.get) -> dict:
     """Units of `quote` per 1 `base`. `on=None` means the latest published rate."""
     base, quote = base.upper(), quote.upper()
+    on = on or clock.last_known_day()  # backtest: the last reference rate published before the as-of date
     if base == quote:
-        return {"pair": f"{base}{quote}", "rate": 1.0, "date": (on or date.today()).isoformat(), "source": None, "url": None}
+        return {"pair": f"{base}{quote}", "rate": 1.0, "date": (on or clock.today()).isoformat(), "source": None, "url": None}
     when = on.isoformat() if on else "latest"
     cache = CACHE_DIR / f"{base}{quote}-{when}.json"
     if cache.exists() and (when != "latest" or time.time() - cache.stat().st_mtime < LATEST_TTL_S):

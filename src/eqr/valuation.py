@@ -11,11 +11,12 @@ Honest limits, returned with every result:
 """
 from __future__ import annotations
 
+import os
 import statistics as st
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 
-from . import comps, edgar, estimates, fx, prices
+from . import clock, comps, edgar, estimates, fx, prices
 
 MCAP_TOL = 0.10
 FALLBACK_SHARES_TOL = 0.30  # a weighted-average share count may lag the real one by this much before we stop trusting the row
@@ -186,7 +187,7 @@ def _row(ticker: str, today: date, price: dict, shares_fn, comps_fn, fx_fn=fx.ge
 def get_valuation(tickers: list[str], today: date | None = None, *, price_fn=prices.get_price,
                   shares_fn=edgar.get_shares_outstanding, comps_fn=comps._company, fx_fn=fx.get_rate,
                   mcap_fn=prices.get_market_cap, est_fn=_LIVE) -> dict:
-    today = today or date.today()
+    today = today or clock.today()
     if est_fn is _LIVE:
         est_fn = estimates.get_revenue_estimate
     names: dict[str, str] = {}
@@ -197,10 +198,13 @@ def get_valuation(tickers: list[str], today: date | None = None, *, price_fn=pri
         except Exception as e:
             errors[t.upper()] = f"{type(e).__name__}: {e}"
     with ThreadPoolExecutor(4) as ex:  # prices and market caps are network-bound and independent
-        price_futs = {t: ex.submit(price_fn, t, names[t], today) for t in names}
-        mcap_futs = {t: ex.submit(mcap_fn, t, names[t], today) for t in names} if mcap_fn else {}
-        est_futs = {t: ex.submit(lambda t=t: est_fn(t, names[t], comps_fn(t, today)["period_end"], today))
-                    for t in names} if est_fn else {}
+        price_futs = {t: ex.submit(clock.bind(price_fn), t, names[t], today) for t in names}
+        mcap_futs = {t: ex.submit(clock.bind(mcap_fn), t, names[t], today) for t in names} if mcap_fn else {}
+        est_names = list(names)
+        if clock.as_of() is not None and est_fn is estimates.get_revenue_estimate and not os.environ.get("EQR_BT_PEER_ESTIMATES"):
+            est_names = est_names[:1]  # backtest: consensus for the subject only, to spend scarce point-in-time searches
+        est_futs = {t: ex.submit(clock.bind(lambda t=t: est_fn(t, names[t], comps_fn(t, today)["period_end"], today)))
+                    for t in est_names} if est_fn else {}
     rows = []
     for t in names:
         try:

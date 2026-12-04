@@ -19,7 +19,7 @@ import statistics as st
 import time
 from datetime import date
 
-from . import web
+from . import clock, pricehistory, web
 from .llm import complete_json
 
 EXTRACT_MODEL = os.environ.get("EQR_EXTRACT_MODEL", "gpt-5.4-mini")
@@ -54,7 +54,7 @@ def verified(cand: dict, corpus: str, urls: set[str]) -> bool:
 
 def _get_price_impl(ticker: str, company: str, today: date | None = None, *, search=web.web_search,
                     extract=complete_json) -> dict:
-    today = today or date.today()
+    today = today or clock.today()
     res = search(
         objective=f"Current stock price of {company} ({ticker.upper()}) in USD, with the date of the quote",
         search_queries=[f"{ticker.upper()} stock price", f"{company} {ticker.upper()} share price quote"],
@@ -173,7 +173,7 @@ def mcap_verified(cand: dict, corpus: str, urls: set[str]) -> bool:
 def _get_market_cap_impl(ticker: str, company: str, today: date | None = None, *, search=web.web_search,
                          extract=complete_json) -> dict:
     """Verified USD market cap from web quotes, or None. Used to confirm price x shares (the ADR-to-share ratio)."""
-    today = today or date.today()
+    today = today or clock.today()
     out: dict = {"market_cap_usd": None, "values": [], "sources": [], "flags": []}
     res = search(objective=f"Current market capitalization of {company} ({ticker.upper()}) in USD",
                  search_queries=[f"{ticker.upper()} market cap", f"{company} {ticker.upper()} market capitalization"],
@@ -219,6 +219,8 @@ def _memoized(kind: str, ticker: str, today: date, compute, enabled: bool) -> di
     get_price_target (seconds apart) could extract different quotes for the same ticker and reach opposite verdicts.
     """
     ttl = _memo_ttl_s()
+    if clock.as_of() is not None:  # parallel backtest runs of one ticker at different dates must not share a memo
+        kind = f"{kind}@{clock.as_of().isoformat()}"
     if not enabled or ttl <= 0:
         return compute()
     path = web.CACHE_DIR.parent / "quotes" / f"{kind}-{ticker.upper()}.json"
@@ -242,13 +244,17 @@ def _memoized(kind: str, ticker: str, today: date, compute, enabled: bool) -> di
 
 def get_price(ticker: str, company: str, today: date | None = None, *, search=web.web_search,
               extract=complete_json) -> dict:
-    today = today or date.today()
+    today = today or clock.today()
     live = search is web.web_search and extract is complete_json  # injected fakes (tests) are never memoized
+    if clock.as_of() is not None and live:  # backtest: the last close before the as-of date, not a quote page
+        return pricehistory.price_as_of(ticker, clock.as_of())
     return _memoized("price", ticker, today, lambda: _get_price_impl(ticker, company, today, search=search, extract=extract), live)
 
 
 def get_market_cap(ticker: str, company: str, today: date | None = None, *, search=web.web_search,
                    extract=complete_json) -> dict:
-    today = today or date.today()
+    today = today or clock.today()
     live = search is web.web_search and extract is complete_json
+    if clock.as_of() is not None and live:  # backtest: a cross-check only, not worth scarce point-in-time searches
+        return {"market_cap_usd": None, "values": [], "sources": [], "flags": ["mcap_skipped_in_backtest"]}
     return _memoized("mcap", ticker, today, lambda: _get_market_cap_impl(ticker, company, today, search=search, extract=extract), live)

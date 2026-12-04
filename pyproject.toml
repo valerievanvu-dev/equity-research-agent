@@ -26,6 +26,7 @@ eqr = "eqr.cli:main"
 eqr-screen = "eqr.screen:main"
 eqr-track = "eqr.track:main"
 eqr-tearsheet = "eqr.tearsheet.research:main"
+eqr-backtest = "eqr.backtest:main"
 
 [build-system]
 requires = ["hatchling"]
