@@ -266,10 +266,24 @@ def test_score_by_rating_with_benchmark_and_pending_rows():
     assert set(by) == {"AAA", "BBB", "CCC"}
     assert by["AAA"]["excess_return_pct"] == 8.0 and by["AAA"]["direction_right"] is True and by["AAA"]["target_reached"] is True
     assert by["BBB"]["direction_right"] is True and by["CCC"]["direction_right"] is None
+    assert by["BBB"]["target_reached"] is True       # Sell: the low (76) went through the 80 target
+    assert by["CCC"]["target_reached"] is None       # Hold: near-price target, not scored
+    assert s_hold_na(res)
     assert [r["ticker"] for r in res["pending"]] == ["DDD"] and res["excluded"][0][1].startswith("error")
     s = next(iter(res["summary"].values()))
     assert s["by_rating"]["Buy"]["n"] == 1 and s["spearman_expected_vs_realized"] == 1.0
     assert "After the model's training cutoff" in res["report"]
+
+
+def s_hold_na(res):
+    return next(iter(res["summary"].values()))["by_rating"]["Hold"]["target_reached_pct"] is None
+
+
+def test_target_on_the_wrong_side_of_the_price_is_not_scored():
+    row = {"as_of": "2026-01-05", "ticker": "AAA", "rating": "Buy", "price_target": 95, "horizon_months": 3}
+    r = {"total_return_pct": 1.0, "entry_price": 100.0, "entry_date": "d", "exit_date": "e", "high": 120.0, "low": 90.0}
+    out = backtest.score_row(row, 3, "SPY", date(2026, 12, 3), realized_fn=lambda *a: r)
+    assert out["target_reached"] is None
 
 
 def test_latest_run_wins_for_the_same_ticker_and_date():

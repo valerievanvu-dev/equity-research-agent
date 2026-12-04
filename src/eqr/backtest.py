@@ -167,9 +167,14 @@ def score_row(row: dict, horizon_months: int | None, benchmark: str, today: date
         return out
     excess = r["total_return_pct"] - b["total_return_pct"]
     tgt = row.get("price_target")
+    # Only Buy and Sell make a directional call on the target. A Hold's target sits near the price by construction
+    # (expected return between -10% and +15%), so "reached" would mostly record ordinary noise around the entry.
     hit = None
     if tgt and r["high"] is not None:
-        hit = (r["high"] >= tgt) if tgt >= r["entry_price"] else (r["low"] <= tgt)
+        if row["rating"] == "Buy" and tgt > r["entry_price"]:
+            hit = r["high"] >= tgt
+        elif row["rating"] == "Sell" and tgt < r["entry_price"]:
+            hit = r["low"] <= tgt
     out.update(entry_date=r["entry_date"], exit_date=r["exit_date"], entry_price=round(r["entry_price"], 4),
                total_return_pct=round(r["total_return_pct"], 2), benchmark_return_pct=round(b["total_return_pct"], 2),
                excess_return_pct=round(excess, 2), target_reached=hit,
@@ -204,7 +209,8 @@ def render_report(groups: dict[str, list[dict]], excluded: list[tuple[dict, str]
              f"Horizon: {f'{horizon} months' if horizon else 'each rating’s own (12 months)'}; benchmark {benchmark}; "
              "total return with dividends reinvested, from the last close before the as-of date.",
              "_Small samples: read these as a smoke test, not evidence. Today's tickers only (survivorship), and the "
-             "model may remember dates before its training cutoff. Not investment advice._", ""]
+             "model may remember dates before its training cutoff. *Target reached* is scored for Buy and Sell only (the "
+             "price touched the target within the horizon). Not investment advice._", ""]
     for name, rows in groups.items():
         if not rows:
             continue
