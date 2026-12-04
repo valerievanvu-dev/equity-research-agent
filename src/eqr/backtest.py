@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import json
 import re
 import statistics as st
@@ -40,6 +41,15 @@ TASK_SUFFIX = (
     "\n\nToday is {as_of}. You are writing this note on that date, before the market opens. Use only the tools' data: "
     "they show what was public before that date. Do not use anything you may know about events after it."
 )
+
+
+def prompt_variant() -> str:
+    """Short hash of the agent's instructions (system prompt + task), stored on every row so that runs made with
+    different prompts are never mixed up when comparing or scoring."""
+    from .cli import DEFAULT_TASK
+    from .prompts import SYSTEM
+
+    return hashlib.sha256((SYSTEM + DEFAULT_TASK + TASK_SUFFIX).encode()).hexdigest()[:8]
 
 
 def ratings_path() -> Path:
@@ -60,10 +70,10 @@ def load(path: Path | None = None) -> list[dict]:
 
 
 def latest_rows(rows: list[dict]) -> list[dict]:
-    """One row per (ticker, as_of, provider, model): the most recent run wins."""
+    """One row per (ticker, as_of, provider, model, prompt variant): the most recent run wins."""
     by: dict[tuple, dict] = {}
     for r in rows:
-        by[(r["ticker"], r["as_of"], r.get("provider"), r.get("model"))] = r
+        by[(r["ticker"], r["as_of"], r.get("provider"), r.get("model"), r.get("variant"))] = r
     return list(by.values())
 
 
@@ -98,7 +108,7 @@ def run_one(ticker: str, as_of: date, provider: str = "perplexity", *, model: st
             pit._STATS.reset(token)
     row: dict = {"as_of": as_of.isoformat(), "ticker": ticker, "provider": provider, "model": res.trace.get("model"),
                  "engine": res.trace.get("engine", "loop"), "run_id": res.trace.get("run_id"), "error": res.error,
-                 "pit": stats, "rating": None}
+                 "variant": prompt_variant(), "pit": stats, "rating": None}
     rec = res.note.recommendation if res.note else None
     if rec is not None:
         row.update(company=res.note.company, rating=rec.rating, price_target=rec.price_target,
@@ -244,11 +254,13 @@ def render_report(groups: dict[str, list[dict]], excluded: list[tuple[dict, str]
 
 def score(*, horizon_months: int | None = None, benchmark: str = BENCHMARK, model_cutoff: date | None = None,
           provider: str | None = None, today: date | None = None, rows: list[dict] | None = None,
-          realized_fn=pricehistory.realized) -> dict:
+          variant: str | None = None, realized_fn=pricehistory.realized) -> dict:
     today = today or date.today()
     rows = latest_rows(rows if rows is not None else load())
     if provider:
         rows = [r for r in rows if r.get("provider") == provider]
+    if variant:  # "none" selects rows logged before variants were recorded
+        rows = [r for r in rows if (r.get("variant") or "none") == variant]
     excluded, scored, pending = [], [], []
     for r in rows:
         why = unusable_reason(r)
@@ -401,6 +413,8 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--benchmark", default=BENCHMARK)
     s.add_argument("--model-cutoff", help="the agent model's training cutoff, YYYY-MM-DD: earlier dates are reported apart")
     s.add_argument("--provider", choices=clock.PROVIDERS)
+    s.add_argument("--variant", help="score only runs made with this prompt variant (see `variants`; 'none' = before variants)")
+    sub.add_parser("variants", help="the current prompt variant and how many runs each variant has")
 
     lk = sub.add_parser("leakcheck", help="compare providers on the same queries for post-cutoff content")
     lk.add_argument("tickers", nargs="+")
@@ -414,13 +428,22 @@ def main(argv: list[str] | None = None) -> None:
             print(_budget_line(p))
         return
 
+    if a.cmd == "variants":
+        counts: dict[str, int] = {}
+        for r in load():
+            counts[r.get("variant") or "none"] = counts.get(r.get("variant") or "none", 0) + 1
+        print(f"current prompt variant: {prompt_variant()}")
+        for v, n in counts.items():
+            print(f"  {v}: {n} run(s)")
+        return
+
     if a.cmd == "score":
-        res = score(horizon_months=a.horizon_months, benchmark=a.benchmark.upper(), provider=a.provider,
+        res = score(horizon_months=a.horizon_months, benchmark=a.benchmark.upper(), provider=a.provider, variant=a.variant,
                     model_cutoff=date.fromisoformat(a.model_cutoff) if a.model_cutoff else None)
         path = _report_path("backtest")
         path.write_text(res["report"] + "\n")
         with path.with_suffix(".csv").open("w", newline="") as f:
-            cols = ["as_of", "ticker", "provider", "model", "rating", "conviction", "method", "expected_total_return_pct",
+            cols = ["as_of", "ticker", "provider", "model", "variant", "rating", "conviction", "method", "expected_total_return_pct",
                     "price_target", "entry_price", "total_return_pct", "benchmark_return_pct", "excess_return_pct",
                     "target_reached", "direction_right", "end", "run_id"]
             w = csv.DictWriter(f, fieldnames=cols, extrasaction="ignore")

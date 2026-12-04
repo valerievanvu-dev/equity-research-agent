@@ -33,6 +33,19 @@ def test_extract_section_skips_toc_and_cross_references():
     assert "Supply chains" not in extract_section(text, "business")
 
 
+def test_extract_section_reads_10q_mdna_and_risk_updates():
+    text = "\n".join([
+        "PART I", "Item 1. Financial Statements", "Revenue table.",
+        "Item 2. Management's Discussion and Analysis", "Quarterly revenue grew 30%. " * 10,
+        "Item 3. Quantitative and Qualitative Disclosures", "None.", "Item 4. Controls and Procedures",
+        "PART II", "Item 1A. Risk Factors", "A new tariff could hurt margins. " * 5, "Item 2. Unregistered Sales", "None.",
+    ])
+    mdna = extract_section(text, "mdna")
+    assert mdna and "grew 30%" in mdna and "Controls" not in mdna
+    risk = extract_section(text, "risk_factors")
+    assert risk and "tariff" in risk and "Unregistered" not in risk
+
+
 def test_calculator():
     assert calculate("(391035-383285)/383285*100")["result"] == pytest.approx(2.022, abs=1e-3)
     with pytest.raises(ValueError):

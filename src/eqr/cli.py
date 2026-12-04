@@ -11,7 +11,9 @@ from .schemas import ResearchNote
 DEFAULT_TASK = (
     "Write a research note on {ticker}. Pull the last 5 fiscal years of ALL financial metrics (call get_financials once with no "
     "metrics argument), read the latest 10-K's "
-    "risk_factors and mdna, search the web for recent news and catalysts, build a peer comps table (peer_universe, get_comps) and valuation multiples (get_valuation), compute margins and revenue growth with the "
+    "mdna and the first pages of its risk_factors, read the MD&A of any 10-Q filed since, run focused web searches on the "
+    "latest results and guidance, analyst revisions, and upcoming catalysts and risks, build a peer comps table "
+    "(peer_universe, get_comps) and valuation multiples (get_valuation), compute margins and revenue growth with the "
     "calculator, then submit the note."
 )
 

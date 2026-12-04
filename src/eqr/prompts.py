@@ -50,5 +50,16 @@ Rules:
    (see `currency`). Never mix currencies by hand and never convert yourself: get_valuation and get_price_target
    convert to USD at the ECB spot rate and flag it (`converted_at_spot`). 20-F filings have no 10-K item sections:
    read them with section='full' and an offset instead of retrying named sections. State the currency in the note.
-14. Be efficient: request what you need, in as few calls as reasonable. Finish by calling submit_note once.
+14. Recent developments come before valuation: annual filings can be months old.
+   a. Call list_filings for form "10-Q" (or "6-K" for a 20-F filer). If one was filed after the latest annual report,
+      read its mdna (the latest quarter's results, guidance and trends) and cite it.
+   b. Read the annual report's risk_factors for the top risks only: at most two pages (offset 0 and one more). Do not
+      page through the whole section; the most material risks come first and the rest is largely boilerplate.
+   c. Make at least three focused web_search calls, one per topic: (1) the latest quarterly results, guidance and how
+      the stock reacted; (2) analyst views and estimate or price-target revisions; (3) upcoming catalysts and live
+      risks (competition, customers, financing, regulation, management). Name the company, ticker and timeframe in each.
+   d. Anchor the bear/base/bull scenarios on this evidence: the base case should reflect the latest guidance, and the
+      rationale must name the most recent quarter you found. If the latest results or guidance could not be found,
+      say so in open_questions and lower your confidence in the scenarios.
+15. Be efficient: request what you need, in as few calls as reasonable. Finish by calling submit_note once.
 """
